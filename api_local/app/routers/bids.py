@@ -28,12 +28,22 @@ from app.services.bidding_service import (
     save_bid_autosave,
 )
 from app.temp_files import safe_unlink
+from app.settings import ALLOW_SERVER_FILE_PATHS
 
 router = APIRouter(
     prefix="/api/v1/bids",
     tags=["bids"],
     dependencies=[Depends(get_current_user)],
 )
+
+
+def _require_legacy_server_paths() -> None:
+    if not ALLOW_SERVER_FILE_PATHS:
+        raise ApiException(
+            status_code=404,
+            code="LEGACY_SERVER_PATHS_DISABLED",
+            message="This endpoint is disabled. Upload the pricing file instead.",
+        )
 
 
 def _safe_name(value: str) -> str:
@@ -60,6 +70,7 @@ def _build_payload_from_preview_request(payload: BidPreviewRequest) -> dict:
     preview_payload = payload.model_dump()
     preview_payload["pricing_file_path"] = str(payload.pricing_file_path)
     preview_payload["compliance_code"] = payload.compliance_code.value
+    preview_payload["pricing_policy"] = payload.pricing_policy.value
     return preview_payload
 
 
@@ -67,6 +78,8 @@ def _build_payload_from_base64_request(payload: BidPreviewBase64Request, pricing
     return {
         "pricing_file_path": str(pricing_temp_path),
         "pricing_sheet": payload.pricing_sheet,
+        "pricing_policy": payload.pricing_policy.value,
+        "pricing_column_overrides": payload.pricing_column_overrides,
         "compliance_code": payload.compliance_code.value,
         "project_data": payload.project_data,
         "workers": [worker.model_dump() for worker in payload.workers],
@@ -128,6 +141,7 @@ def autosave_clear(current_user: AuthenticatedUser = Depends(get_current_user)) 
     responses=COMMON_ERROR_RESPONSES,
 )
 def preview(payload: BidPreviewRequest) -> BidPreviewResponse:
+    _require_legacy_server_paths()
     try:
         preview_payload = _build_payload_from_preview_request(payload)
         result = preview_bid(preview_payload)
@@ -211,6 +225,7 @@ def preview_base64(payload: BidPreviewBase64Request) -> BidPreviewResponse:
     responses=COMMON_ERROR_RESPONSES,
 )
 def confirm(payload: BidPreviewRequest, current_user: AuthenticatedUser = Depends(get_current_user)) -> BidConfirmResponse:
+    _require_legacy_server_paths()
     try:
         request_payload = _build_payload_from_preview_request(payload)
         result = confirm_bid_to_job(request_payload, current_user.user_id)
@@ -291,6 +306,7 @@ def confirm_base64(
 
 @router.post("/export/excel", responses=COMMON_ERROR_RESPONSES)
 def export_excel(payload: BidPreviewRequest) -> Response:
+    _require_legacy_server_paths()
     try:
         request_payload = _build_payload_from_preview_request(payload)
         project_name = str(request_payload.get("project_data", {}).get("project_name") or "lightningbid_bid")
@@ -385,6 +401,7 @@ def export_excel_base64(payload: BidPreviewBase64Request) -> Response:
 
 @router.post("/export/pdf", responses=COMMON_ERROR_RESPONSES)
 def export_pdf(payload: BidPreviewRequest) -> Response:
+    _require_legacy_server_paths()
     try:
         request_payload = _build_payload_from_preview_request(payload)
         project_name = str(request_payload.get("project_data", {}).get("project_name") or "lightningbid_bid")

@@ -1,6 +1,8 @@
 import sqlite3
 import threading
+from contextlib import contextmanager
 from pathlib import Path
+import os
 from typing import List, Tuple, Any, Optional, Dict
 
 from src.database.backup_manager import SQLiteBackupManager
@@ -12,7 +14,11 @@ class DBConnector:
     """
     
     # Path to the database file (relative to the project root's src folder)
-    DB_PATH = Path(__file__).parent / "app.db"
+    # Local SQLite is suitable for single-instance development only. Keep its
+    # location configurable so runtime data never has to live in source control.
+    DB_PATH = Path(
+        os.getenv("BIDMOTIVE_DATABASE_PATH", str(Path(__file__).parent / "app.db"))
+    ).expanduser().resolve()
     BACKUP_DIR = DB_PATH.parent / "backups"
 
     _maintenance_lock = threading.Lock()
@@ -116,6 +122,7 @@ class DBConnector:
     
     CREATE TABLE IF NOT EXISTS BidSettings (
         bid_id INTEGER PRIMARY KEY,
+        material_markup_pct REAL DEFAULT 0,
         labor_markup_pct REAL,
         overhead_pct REAL,
         profit_pct REAL,
@@ -258,10 +265,75 @@ class DBConnector:
         canvas_width REAL NOT NULL,
         canvas_height REAL NOT NULL,
         plan_payload_json TEXT NOT NULL,
+        current_revision INTEGER NOT NULL DEFAULT 0,
+        version_token TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY (project_id) REFERENCES Projects (project_id) ON DELETE CASCADE,
         FOREIGN KEY (user_id) REFERENCES Users (user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS StoredObjects (
+        object_id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        provider TEXT NOT NULL,
+        storage_key TEXT NOT NULL UNIQUE,
+        original_file_name TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        storage_class TEXT NOT NULL DEFAULT 'STANDARD',
+        created_at TEXT NOT NULL,
+        last_accessed_at TEXT,
+        deleted_at TEXT,
+        FOREIGN KEY (user_id) REFERENCES Users (user_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS WorkPlanRevisions (
+        revision_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        work_plan_id INTEGER NOT NULL,
+        project_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        revision_number INTEGER NOT NULL,
+        version_token TEXT NOT NULL,
+        source_object_id TEXT,
+        plan_payload_json TEXT NOT NULL,
+        change_summary TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE(work_plan_id, revision_number),
+        FOREIGN KEY (work_plan_id) REFERENCES ProjectWorkPlans (work_plan_id) ON DELETE CASCADE,
+        FOREIGN KEY (project_id) REFERENCES Projects (project_id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES Users (user_id) ON DELETE CASCADE,
+        FOREIGN KEY (source_object_id) REFERENCES StoredObjects (object_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS PlanReviewJobs (
+        job_id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        source_object_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        progress INTEGER NOT NULL,
+        stage TEXT NOT NULL,
+        request_json TEXT NOT NULL,
+        result_json TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES Users (user_id) ON DELETE CASCADE,
+        FOREIGN KEY (source_object_id) REFERENCES StoredObjects (object_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS AuditEvents (
+        audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        action TEXT NOT NULL,
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        correlation_id TEXT,
+        metadata_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES Users (user_id) ON DELETE CASCADE
     );
 
     -- Dashboard and board query indexes
@@ -275,6 +347,14 @@ class DBConnector:
         ON JobFinancials (job_id);
     CREATE INDEX IF NOT EXISTS idx_projectworkplans_user_project
         ON ProjectWorkPlans (user_id, project_id);
+    CREATE INDEX IF NOT EXISTS idx_workplanrevisions_user_project
+        ON WorkPlanRevisions (user_id, project_id, revision_number DESC);
+    CREATE INDEX IF NOT EXISTS idx_planreviewjobs_user_status
+        ON PlanReviewJobs (user_id, status, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_storeobjects_user_created
+        ON StoredObjects (user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_auditevents_user_created
+        ON AuditEvents (user_id, created_at DESC);
     """
 
     def __init__(self):
@@ -350,6 +430,21 @@ class DBConnector:
             with self._lock:
                 self._connection.rollback()
             raise
+
+    @contextmanager
+    def transaction(self):
+        """Run multiple statements atomically on this connector."""
+        with self._lock:
+            cursor = self._connection.cursor()
+            try:
+                cursor.execute("BEGIN IMMEDIATE;")
+                yield cursor
+                self._connection.commit()
+            except Exception:
+                self._connection.rollback()
+                raise
+            finally:
+                cursor.close()
 
     def fetchone(self, sql: str, params: Tuple[Any, ...] = ()) -> Any:
         """Executes a query and returns a single row."""

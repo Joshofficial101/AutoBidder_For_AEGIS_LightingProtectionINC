@@ -1,46 +1,19 @@
 @echo off
 setlocal
-REM --- Windows Setup Script for LightningBid (Python backend deps) ---
-
-echo Checking for Python...
-python --version >nul 2>nul
-if errorlevel 1 (
-    echo.
-    echo ERROR: Python not found. Please install Python 3.9 or newer and ensure it is in your PATH.
-    pause
-    exit /b 1
-)
-
-if not exist ".venv\Scripts\python.exe" (
-    echo Creating Python Virtual Environment...
-    python -m venv .venv
-) else (
-    echo Virtual environment already exists.
-)
-
-echo Activating Virtual Environment...
-call .venv\Scripts\activate.bat
-
-echo Upgrading pip...
-python -m pip install --upgrade pip
-
-echo Installing core dependencies from requirements.txt...
-pip install -r requirements.txt
-
-if exist "api_local\requirements.txt" (
-    echo Installing API dependencies from api_local\requirements.txt...
-    pip install -r api_local\requirements.txt
-)
-
-echo.
-echo ====================================
-echo SETUP COMPLETE!
-echo Start the desktop app with: run_desktop.cmd
-echo (Requires Node.js and Rust toolchain for Tauri development.)
-echo ====================================
-
-REM Deactivate the environment after setup
-call .venv\Scripts\deactivate.bat
-
+cd /d "%~dp0" || exit /b 1
+python -c "import sys; sys.exit(sys.version_info < (3,10))" || goto :fail
+where npm.cmd >nul 2>nul || goto :fail
+if not exist ".venv\Scripts\python.exe" python -m venv .venv
+if errorlevel 1 goto :fail
+".venv\Scripts\python.exe" -m pip install -r requirements.txt || goto :fail
+pushd web_app || goto :fail
+call npm.cmd ci
+if errorlevel 1 goto :fail
+popd
+echo Setup complete. Open run_web.cmd to start BidMotive.
 pause
-endlocal
+exit /b 0
+:fail
+echo Setup failed. Check the error above and verify Python 3.10+ and Node.js LTS are on PATH.
+pause
+exit /b 1

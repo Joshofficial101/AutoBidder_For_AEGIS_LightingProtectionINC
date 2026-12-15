@@ -4,6 +4,7 @@ __pycache__/
 *.pyo
 *.pyd
 data/outputs/
+data/private_storage/
 *.log
 .idea/
 .vscode/
@@ -19,8 +20,12 @@ dist/
 !api_local/packaging/lightningbid-api.spec
 
 # PDF Processing Tools (installed locally)
+Keep_Safe_Old_launcher/*.zip
+.env
 poppler/
 tesseract/
+Keep_Safe_Old_launcher/Optional_Deferred_Tools/poppler/
+Keep_Safe_Old_launcher/Optional_Deferred_Tools/setup_installers/
 
 # Test files
 test_*.py
@@ -29,6 +34,8 @@ install_*.py
 *_installer.exe
 
 # Local SQLite backup artifacts
+src/database/app.db
+src/database/*.db
 src/database/backups/
 src/database/*.db-wal
 src/database/*.db-shm
@@ -49,3 +56,9 @@ desktop_app/frontend/node_modules/
 desktop_app/frontend/.npm-cache/
 desktop_app/frontend/dist/
 desktop_app/src-tauri/target/
+web_app/node_modules/
+web_app/.npm-cache/
+web_app/dist/
+web_app/*.tsbuildinfo
+web_app/.env
+web_app/.env.local

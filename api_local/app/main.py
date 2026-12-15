@@ -13,13 +13,12 @@ from app.errors import ApiException, build_error_response, coerce_http_exception
 from app.logging_config import configure_structured_logging
 from app.routers.health import router as health_router
 from app.routers.bids import router as bids_router
-from app.routers.parse import router as parse_router
 from app.routers.dashboard import router as dashboard_router
 from app.routers.jobs import router as jobs_router
 from app.routers.calendar import router as calendar_router
 from app.routers.auth import router as auth_router
-from app.routers.plan_review import router as plan_review_router
 from app.schemas import RootResponse
+from app.settings import CORS_ORIGINS
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -31,22 +30,18 @@ logger = logging.getLogger("lightningbid.api")
 CORRELATION_HEADER = "X-Correlation-ID"
 
 app = FastAPI(
-    title="LightningBid Local API",
+    title="BidMotive API",
     version="1.0.0",
-    description="Local FastAPI backend for desktop React+Tauri client",
+    description="FastAPI backend for the BidMotive web application",
     docs_url="/api/v1/docs",
     redoc_url="/api/v1/redoc",
     openapi_url="/api/v1/openapi.json",
 )
 
-# Desktop app + local dev frontend origins
+# Local development plus explicit public web origins configured through BIDMOTIVE_CORS_ORIGINS.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "tauri://localhost",
-    ],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -54,12 +49,11 @@ app.add_middleware(
 
 app.include_router(health_router)
 app.include_router(bids_router)
-app.include_router(parse_router)
 app.include_router(dashboard_router)
 app.include_router(jobs_router)
 app.include_router(calendar_router)
 app.include_router(auth_router)
-app.include_router(plan_review_router)
+
 
 
 def _attach_correlation_header(request: Request, headers: dict | None = None) -> dict:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import sqlite3
 import sys
 import time
@@ -31,7 +30,7 @@ def _check_db() -> Dict[str, Any]:
             "required": True,
             "message": "SQLite connection healthy." if ok else "SQLite query returned unexpected result.",
             "duration_ms": duration_ms,
-            "metadata": {"db_path": str(DBConnector.DB_PATH)},
+            "metadata": {},
         }
     except Exception as exc:
         duration_ms = round((time.perf_counter() - start) * 1000, 2)
@@ -40,40 +39,8 @@ def _check_db() -> Dict[str, Any]:
             "required": True,
             "message": f"SQLite check failed: {exc}",
             "duration_ms": duration_ms,
-            "metadata": {"db_path": str(DBConnector.DB_PATH)},
+            "metadata": {},
         }
-
-
-def _check_sidecar() -> Dict[str, Any]:
-    sidecar_required = os.getenv("LIGHTNINGBID_REQUIRE_SIDECAR", "0").lower() in {"1", "true", "yes"}
-    configured_path = os.getenv("LIGHTNINGBID_SIDECAR_PATH")
-    default_path = ROOT / "desktop_app" / "sidecar" / "lightningbid-api.exe"
-    sidecar_path = Path(configured_path) if configured_path else default_path
-
-    exists = sidecar_path.exists()
-    if exists:
-        return {
-            "status": "ok",
-            "required": sidecar_required,
-            "message": "Sidecar binary found.",
-            "duration_ms": 0.0,
-            "metadata": {"path": str(sidecar_path)},
-        }
-    if sidecar_required:
-        return {
-            "status": "fail",
-            "required": True,
-            "message": "Sidecar binary is required but missing.",
-            "duration_ms": 0.0,
-            "metadata": {"path": str(sidecar_path)},
-        }
-    return {
-        "status": "degraded",
-        "required": False,
-        "message": "Sidecar binary not found (not required in this runtime mode).",
-        "duration_ms": 0.0,
-        "metadata": {"path": str(sidecar_path)},
-    }
 
 
 def build_readiness_report(started_at: datetime, app_version: str) -> Dict[str, Any]:
@@ -90,7 +57,8 @@ def build_readiness_report(started_at: datetime, app_version: str) -> Dict[str, 
             },
         },
         "db": _check_db(),
-        "sidecar": _check_sidecar(),
+
+
     }
 
     overall = "ok"

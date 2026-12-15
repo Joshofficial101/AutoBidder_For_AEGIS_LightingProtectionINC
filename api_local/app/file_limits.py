@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from app.settings import MAX_EXCEL_BYTES, MAX_EXCEL_MB, MAX_PDF_BYTES, MAX_PDF_MB
+from app.settings import MAX_EXCEL_BYTES, MAX_EXCEL_MB
 
 
 class PayloadTooLargeError(ValueError):
@@ -32,15 +32,6 @@ def assert_excel_file_within_limit(path: Path) -> None:
     _assert_size_within_limit(path.stat().st_size, MAX_EXCEL_BYTES, "Excel file", MAX_EXCEL_MB)
 
 
-def assert_pdf_file_within_limit(path: Path) -> None:
-    _assert_size_within_limit(path.stat().st_size, MAX_PDF_BYTES, "PDF file", MAX_PDF_MB)
-
-
 def assert_excel_base64_within_limit(raw_base64: str) -> None:
     decoded_size = estimate_base64_decoded_size(raw_base64)
     _assert_size_within_limit(decoded_size, MAX_EXCEL_BYTES, "Excel payload", MAX_EXCEL_MB)
-
-
-def assert_pdf_base64_within_limit(raw_base64: str) -> None:
-    decoded_size = estimate_base64_decoded_size(raw_base64)
-    _assert_size_within_limit(decoded_size, MAX_PDF_BYTES, "PDF payload", MAX_PDF_MB)

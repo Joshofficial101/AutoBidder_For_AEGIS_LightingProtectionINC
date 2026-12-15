@@ -240,8 +240,7 @@ $env:https_proxy = ""
 $env:all_proxy = ""
 
 $pythonExe = Join-Path $repoRoot ".venv\Scripts\python.exe"
-$desktopDir = Join-Path $repoRoot "desktop_app"
-$frontendDir = Join-Path $desktopDir "frontend"
+$frontendDir = Join-Path $repoRoot "web_app"
 
 $results = New-Object System.Collections.Generic.List[object]
 $errors = New-Object System.Collections.Generic.List[string]
@@ -287,7 +286,6 @@ else {
 }
 
 foreach ($target in @(
-    @{ Name = "Node audit (desktop_app)"; Directory = $desktopDir; Prefix = "node_desktop" },
     @{ Name = "Node audit (frontend)"; Directory = $frontendDir; Prefix = "node_frontend" }
 )) {
     if (-not (Test-Path -LiteralPath (Join-Path $target.Directory "package.json"))) {

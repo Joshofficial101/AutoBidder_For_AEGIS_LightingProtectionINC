@@ -111,37 +111,35 @@ class BidRepository:
         compliance_code: str = "DUAL",
     ) -> int:
         timestamp = datetime.utcnow().isoformat()
-        cur = self.db.execute(
-            """
-            INSERT INTO Bids (
-                user_id, project_id, created_at, compliance_code, subtotal,
-                total_with_markup, final_amount, material_total, labor_total
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
-            """,
-            (
-                user_id,
-                project_id,
-                timestamp,
-                compliance_code,
-                bid.subtotal,
-                bid.total_with_markup,
-                bid.adjusted_final_bid_amount,
-                bid.subtotal_material,
-                bid.subtotal_labor,
+        # A bid is one business record. Persist its settings, workers, sections,
+        # and line items in one transaction so a mid-write failure cannot leave
+        # an incomplete quote in the database.
+        with self.db.transaction() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO Bids (
+                    user_id, project_id, created_at, compliance_code, subtotal,
+                    total_with_markup, final_amount, material_total, labor_total
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    user_id, project_id, timestamp, compliance_code, bid.subtotal,
+                    bid.total_with_markup, bid.adjusted_final_bid_amount,
+                    bid.subtotal_material, bid.subtotal_labor,
+                ),
             )
-        )
-        bid_id = cur.lastrowid
-        
-        # Settings
-        self.db.execute(
+            bid_id = cursor.lastrowid
+
+            cursor.execute(
             """
             INSERT INTO BidSettings (
-                bid_id, labor_markup_pct, overhead_pct, profit_pct, commission_amount,
+                bid_id, material_markup_pct, labor_markup_pct, overhead_pct, profit_pct, commission_amount,
                 tools_rental_amount, tools_rental_type, shipping_amount, use_tax_pct
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """,
             (
                 bid_id,
+                bid.material_markup_pct,
                 bid.labor_markup_pct,
                 bid.overhead_pct,
                 bid.profit_pct,
@@ -150,41 +148,39 @@ class BidRepository:
                 bid.tools_rental_type,
                 bid.shipping_amount,
                 bid.use_tax_pct,
+            ),
             )
-        )
-        
-        # Workers
-        for worker in workers:
-            wage = worker.get("wage_per_hour", 0)
-            hours = worker.get("hours", 0)
-            total_cost = wage * hours
-            self.db.execute(
+
+            for worker in workers:
+                wage = worker.get("wage_per_hour", 0)
+                hours = worker.get("hours", 0)
+                total_cost = wage * hours
+                cursor.execute(
                 """
                 INSERT INTO BidWorkers (bid_id, name, wage_per_hour, hours, total_cost)
                 VALUES (?, ?, ?, ?, ?);
                 """,
-                (bid_id, worker.get("name", "Worker"), wage, hours, total_cost)
-            )
-        
-        # Sections + line items
-        for section in bid.sections:
-            section_cur = self.db.execute(
+                (bid_id, worker.get("name", "Worker"), wage, hours, total_cost),
+                )
+
+            for section in bid.sections:
+                cursor.execute(
                 """
                 INSERT INTO BidSections (bid_id, name, material_total, labor_total)
                 VALUES (?, ?, ?, ?);
                 """,
-                (bid_id, section.name, section.total_material, section.total_labor)
-            )
-            section_id = section_cur.lastrowid
-            for item in section.line_items:
-                self.db.execute(
+                (bid_id, section.name, section.total_material, section.total_labor),
+                )
+                section_id = cursor.lastrowid
+                for item in section.line_items:
+                    cursor.execute(
                     """
                     INSERT INTO BidLineItems (
                         section_id, item_code, description, material_type, unit, unit_price,
                         quantity, material_cost, labor_cost, reason
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
-                    (
+                        (
                         section_id,
                         item.price_item.code,
                         item.price_item.name,
@@ -195,8 +191,8 @@ class BidRepository:
                         item.material_cost,
                         item.labor_cost or 0.0,
                         item.reason,
+                        ),
                     )
-                )
         
         return bid_id
     
@@ -266,21 +262,22 @@ class BidRepository:
         
         settings_row = self.db.fetchone(
             """
-            SELECT labor_markup_pct, overhead_pct, profit_pct, commission_amount,
+            SELECT material_markup_pct, labor_markup_pct, overhead_pct, profit_pct, commission_amount,
                    tools_rental_amount, tools_rental_type, shipping_amount, use_tax_pct
             FROM BidSettings WHERE bid_id = ?;
             """,
             (bid_id,)
         )
         settings = {
-            "labor_markup_pct": settings_row[0],
-            "overhead_pct": settings_row[1],
-            "profit_pct": settings_row[2],
-            "commission_amount": settings_row[3],
-            "tools_rental_amount": settings_row[4],
-            "tools_rental_type": settings_row[5],
-            "shipping_amount": settings_row[6],
-            "use_tax_pct": settings_row[7],
+            "material_markup_pct": settings_row[0] or 0.0,
+            "labor_markup_pct": settings_row[1],
+            "overhead_pct": settings_row[2],
+            "profit_pct": settings_row[3],
+            "commission_amount": settings_row[4],
+            "tools_rental_amount": settings_row[5],
+            "tools_rental_type": settings_row[6],
+            "shipping_amount": settings_row[7],
+            "use_tax_pct": settings_row[8],
         }
         
         workers_rows = self.db.fetchall(
@@ -300,6 +297,7 @@ class BidRepository:
         
         bid_obj = Bid(
             project_name=project_data.get("project_name", "Lightning Protection Bid"),
+            material_markup_pct=settings["material_markup_pct"],
             labor_markup_pct=settings["labor_markup_pct"],
             overhead_pct=settings["overhead_pct"],
             profit_pct=settings["profit_pct"],

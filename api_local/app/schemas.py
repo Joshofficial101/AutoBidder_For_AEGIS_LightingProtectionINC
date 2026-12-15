@@ -3,9 +3,9 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, FilePath, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.settings import MAX_EXCEL_BASE64_CHARS, MAX_PDF_BASE64_CHARS
+from app.settings import MAX_EXCEL_BASE64_CHARS
 
 
 class ApiModel(BaseModel):
@@ -16,6 +16,14 @@ class ComplianceCode(str, Enum):
     DUAL = "DUAL"
     UL_96A = "UL 96A"
     NFPA_780 = "NFPA 780"
+
+
+class PricingPolicy(str, Enum):
+    AUTO = "auto"
+    SELL = "sell"
+    LIST = "list"
+    NET = "net"
+    COST = "cost"
 
 
 class JobBoardStatus(str, Enum):
@@ -70,8 +78,13 @@ class WorkerIn(ApiModel):
 
 
 class BidPreviewRequest(ApiModel):
-    pricing_file_path: FilePath
+    # Legacy local-only contract. Existence is checked by the service only when
+    # the operator explicitly enables server paths; request validation must not
+    # become a filesystem-existence oracle on a public server.
+    pricing_file_path: Path
     pricing_sheet: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    pricing_policy: PricingPolicy = PricingPolicy.AUTO
+    pricing_column_overrides: Dict[str, str] = Field(default_factory=dict)
     compliance_code: ComplianceCode = ComplianceCode.DUAL
     project_data: Dict[str, Any]
     workers: List[WorkerIn] = Field(default_factory=list)
@@ -104,8 +117,8 @@ class BidPreviewRequest(ApiModel):
     @field_validator("pricing_file_path")
     @classmethod
     def validate_pricing_file_extension(cls, value: Path) -> Path:
-        if value.suffix.lower() not in {".xlsx", ".xlsm", ".xls"}:
-            raise ValueError("pricing_file_path must be an Excel file (.xlsx, .xlsm, .xls).")
+        if value.suffix.lower() not in {".xlsx", ".xlsm", ".xls", ".csv", ".tsv"}:
+            raise ValueError("pricing_file_path must be .xlsx, .xlsm, .xls, .csv, or .tsv.")
         return value
 
 
@@ -113,6 +126,8 @@ class BidPreviewBase64Request(ApiModel):
     file_name: Optional[str] = Field(default=None, min_length=1, max_length=255)
     pricing_file_base64: str = Field(min_length=1, max_length=MAX_EXCEL_BASE64_CHARS)
     pricing_sheet: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    pricing_policy: PricingPolicy = PricingPolicy.AUTO
+    pricing_column_overrides: Dict[str, str] = Field(default_factory=dict)
     compliance_code: ComplianceCode = ComplianceCode.DUAL
     project_data: Dict[str, Any]
     workers: List[WorkerIn] = Field(default_factory=list)
@@ -143,8 +158,8 @@ class BidPreviewBase64Request(ApiModel):
         if not value:
             return value
         suffix = Path(value).suffix.lower()
-        if suffix and suffix not in {".xlsx", ".xlsm", ".xls"}:
-            raise ValueError("file_name must use an Excel extension (.xlsx, .xlsm, .xls).")
+        if suffix and suffix not in {".xlsx", ".xlsm", ".xls", ".csv", ".tsv"}:
+            raise ValueError("file_name must use .xlsx, .xlsm, .xls, .csv, or .tsv.")
         return value
 
 
@@ -212,6 +227,7 @@ class BidPreviewResponse(ApiModel):
     labor_total: float
     calculation_breakdown: CalculationBreakdown
     sections: List[SectionSummary]
+    pricing_import: Dict[str, Any] = Field(default_factory=dict)
 
 
 class BidConfirmResponse(ApiModel):
@@ -240,156 +256,6 @@ class BidAutosaveResponse(ApiModel):
     payload: Optional[BidAutosavePayload] = None
 
 
-class ParsePdfRequest(ApiModel):
-    pdf_file_path: FilePath
-
-    model_config = ConfigDict(
-        extra="forbid",
-        str_strip_whitespace=True,
-        json_schema_extra={
-            "example": {
-                "pdf_file_path": "C:/Projects/BC23-001053 Electrical Building Plans.pdf",
-            }
-        },
-    )
-
-    @field_validator("pdf_file_path")
-    @classmethod
-    def validate_pdf_file_extension(cls, value: Path) -> Path:
-        if value.suffix.lower() != ".pdf":
-            raise ValueError("pdf_file_path must be a .pdf file.")
-        return value
-
-
-class ParsePdfResponse(ApiModel):
-    extracted: Dict[str, Any]
-
-
-class ParsePdfBase64Request(ApiModel):
-    file_name: Optional[str] = Field(default=None, min_length=1, max_length=255)
-    file_bytes_base64: str = Field(min_length=1, max_length=MAX_PDF_BASE64_CHARS)
-
-    model_config = ConfigDict(
-        extra="forbid",
-        str_strip_whitespace=True,
-        json_schema_extra={
-            "example": {
-                "file_name": "electrical-plans.pdf",
-                "file_bytes_base64": "<base64-encoded-pdf>",
-            }
-        },
-    )
-
-    @field_validator("file_name")
-    @classmethod
-    def validate_base64_pdf_file_name(cls, value: Optional[str]) -> Optional[str]:
-        if not value:
-            return value
-        suffix = Path(value).suffix.lower()
-        if suffix and suffix != ".pdf":
-            raise ValueError("file_name must use a .pdf extension.")
-        return value
-
-
-class PlanReviewRequest(ApiModel):
-    pdf_file_path: Optional[FilePath] = None
-    compliance_code: ComplianceCode = ComplianceCode.DUAL
-    project_data: Dict[str, Any] = Field(default_factory=dict)
-
-    @field_validator("pdf_file_path")
-    @classmethod
-    def validate_plan_review_pdf_path(cls, value: Optional[Path]) -> Optional[Path]:
-        if value is None:
-            return value
-        if value.suffix.lower() != ".pdf":
-            raise ValueError("pdf_file_path must be a .pdf file.")
-        return value
-
-
-class PlanReviewBase64Request(ApiModel):
-    file_name: Optional[str] = Field(default=None, min_length=1, max_length=255)
-    file_bytes_base64: str = Field(min_length=1, max_length=MAX_PDF_BASE64_CHARS)
-    compliance_code: ComplianceCode = ComplianceCode.DUAL
-    project_data: Dict[str, Any] = Field(default_factory=dict)
-
-    @field_validator("file_name")
-    @classmethod
-    def validate_plan_review_file_name(cls, value: Optional[str]) -> Optional[str]:
-        if not value:
-            return value
-        suffix = Path(value).suffix.lower()
-        if suffix and suffix != ".pdf":
-            raise ValueError("file_name must use a .pdf extension.")
-        return value
-
-
-class PlanPoint(ApiModel):
-    x: float
-    y: float
-
-
-class PlanBounds(ApiModel):
-    x: float
-    y: float
-    width: float
-    height: float
-
-
-class PlanReviewDimensions(ApiModel):
-    building_height_ft: float
-    roof_area_sqft: float
-    perimeter_ft: float
-    length_ft: float
-    width_ft: float
-    num_corners: int
-
-
-class PlanReviewComponent(ApiModel):
-    component_id: str
-    component_type: str
-    label: str
-    placement_zone: str
-    x: float
-    y: float
-
-
-class PlanReviewCounts(ApiModel):
-    air_terminals: int
-    downleads: int
-    ground_rods: int
-    bonding_connections: int
-
-
-class PlanReviewResponse(ApiModel):
-    project_name: str
-    compliance_code: ComplianceCode
-    source_file_name: Optional[str] = None
-    canvas_width: float
-    canvas_height: float
-    dimensions: PlanReviewDimensions
-    footprint_bounds: PlanBounds
-    footprint_outline: List[PlanPoint] = Field(default_factory=list)
-    components: List[PlanReviewComponent] = Field(default_factory=list)
-    counts: PlanReviewCounts
-    warnings: List[str] = Field(default_factory=list)
-    background_image_base64: Optional[str] = Field(default=None, description="Base64-encoded PNG of the PDF page as background")
-    background_page_index: Optional[int] = Field(default=None, description="Which PDF page was used for background (0-indexed)")
-
-
-class PlanReviewSaveRequest(ApiModel):
-    project_name: str = Field(min_length=1, max_length=160)
-    compliance_code: ComplianceCode = ComplianceCode.DUAL
-    project_data: Dict[str, Any] = Field(default_factory=dict)
-    plan_review: PlanReviewResponse
-
-
-class PlanReviewSaveResponse(ApiModel):
-    user_id: int
-    project_id: int
-    project_name: str
-    updated_at: str
-
-
 class ApiError(ApiModel):
     code: str = Field(examples=["VALIDATION_ERROR"])
     message: str = Field(examples=["Request validation failed."])
@@ -412,6 +278,7 @@ class DashboardJobItem(ApiModel):
 
 
 class DashboardMetrics(ApiModel):
+    current_year: int
     active_jobs: int
     completed_jobs: int
     awaiting_approval_jobs: int

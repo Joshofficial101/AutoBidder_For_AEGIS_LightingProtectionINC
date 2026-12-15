@@ -63,7 +63,6 @@ def _normalize_autosave_payload(payload: Any) -> Dict[str, Any] | None:
         "project_name": project_name,
         "pricing_path": _stringify_autosave_value(file_paths.get("excel")),
         "pricing_sheet": "",
-        "pdf_path": _stringify_autosave_value(file_paths.get("pdf")),
         "building_height": _stringify_autosave_value(project_data.get("building_height_ft")),
         "roof_area": _stringify_autosave_value(project_data.get("roof_area_sqft")),
         "perimeter": _stringify_autosave_value(perimeter_ft),
@@ -76,9 +75,6 @@ def _normalize_autosave_payload(payload: Any) -> Dict[str, Any] | None:
         "selected_saved_worker_id": "",
         "workers": normalized_workers,
         "has_manual_perimeter_override": perimeter_ft not in (None, ""),
-        "plan_review": None,
-        "plan_components": [],
-        "selected_plan_component_id": "",
     }
     return {
         "form_data": normalized_form_data,
@@ -203,6 +199,8 @@ def _build_calculation_breakdown(
 def _build_bid_from_payload(payload: Dict[str, Any]):
     pricing_file_path = payload.get("pricing_file_path")
     pricing_sheet = payload.get("pricing_sheet")
+    pricing_policy = payload.get("pricing_policy") or "auto"
+    pricing_column_overrides = payload.get("pricing_column_overrides") or {}
     compliance_code = payload.get("compliance_code") or "DUAL"
     project_data = dict(payload.get("project_data") or {})
     workers = [dict(w) for w in payload.get("workers") or []]
@@ -227,18 +225,24 @@ def _build_bid_from_payload(payload: Dict[str, Any]):
         project_data["perimeter_ft"] = side_length * 4
 
     try:
-        price_catalog = load_pricing_from_excel(path_obj, sheet_name=pricing_sheet)
+        price_catalog, pricing_import = load_pricing_from_excel(
+            path_obj,
+            sheet_name=pricing_sheet,
+            price_policy=pricing_policy,
+            column_overrides=pricing_column_overrides,
+            return_report=True,
+        )
     except Exception as exc:
         raise ValueError(f"pricing_sheet invalid or unreadable: {exc}")
 
     calculator = BidCalculator(price_catalog, compliance_code=compliance_code)
     bid = calculator.calculate_bid(project_data)
     _apply_worker_labor_costs(bid, workers)
-    return bid, workers, compliance_code, project_data
+    return bid, workers, compliance_code, project_data, pricing_import
 
 
 def preview_bid(payload: Dict[str, Any]) -> Dict[str, Any]:
-    bid, _workers, _compliance_code, _project_data = _build_bid_from_payload(payload)
+    bid, _workers, _compliance_code, _project_data, pricing_import = _build_bid_from_payload(payload)
 
     custom_adjustment_entries = [
         {
@@ -288,23 +292,24 @@ def preview_bid(payload: Dict[str, Any]) -> Dict[str, Any]:
             }
             for s in bid.sections
         ],
+        "pricing_import": pricing_import,
     }
 
 
 def export_bid_excel(payload: Dict[str, Any], output_path: Path) -> Path:
-    bid, workers, _compliance_code, _project_data = _build_bid_from_payload(payload)
+    bid, workers, _compliance_code, _project_data, _pricing_import = _build_bid_from_payload(payload)
     exporter = ExcelBidExporter()
     return exporter.export_bid(bid, output_path, workers=workers)
 
 
 def export_bid_pdf(payload: Dict[str, Any], output_path: Path) -> Path:
-    bid, _workers, compliance_code, _project_data = _build_bid_from_payload(payload)
+    bid, _workers, compliance_code, _project_data, _pricing_import = _build_bid_from_payload(payload)
     exporter = PDFSubmittalExporter()
     return exporter.export_submittal(bid, output_path, compliance_code=compliance_code)
 
 
 def confirm_bid_to_job(payload: Dict[str, Any], user_id: int) -> Dict[str, Any]:
-    bid, workers, compliance_code, project_data = _build_bid_from_payload(payload)
+    bid, workers, compliance_code, project_data, _pricing_import = _build_bid_from_payload(payload)
 
     db = DBConnector()
     bid_repo = BidRepository(db)

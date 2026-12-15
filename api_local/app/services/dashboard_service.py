@@ -53,6 +53,16 @@ def _job_to_item(job: Job) -> Dict[str, Any]:
     }
 
 
+def _job_closed_date(job: Job) -> Optional[date]:
+    """Return the best available date for year-to-date completed metrics."""
+    return (
+        _parse_date(job.invoice_date)
+        or _parse_date(job.completion_date)
+        or _parse_date(job.updated_at)
+        or _parse_date(job.created_at)
+    )
+
+
 def get_dashboard_summary(user_id: int) -> Dict[str, Any]:
     db = DBConnector()
     repo = JobRepository(db)
@@ -65,13 +75,17 @@ def get_dashboard_summary(user_id: int) -> Dict[str, Any]:
 
     active_jobs = [j for j in all_jobs if j.status in ACTIVE_STATUSES]
     completed_jobs = [j for j in all_jobs if j.status in COMPLETED_STATUSES]
-    completed_job_ids = [int(j.job_id) for j in completed_jobs if j.job_id]
+    current_year = date.today().year
+    completed_jobs_current_year = [
+        job for job in completed_jobs if (_job_closed_date(job) or date.min).year == current_year
+    ]
+    completed_job_ids = [int(j.job_id) for j in completed_jobs_current_year if j.job_id]
     financials_by_job_id = repo.get_job_financials_bulk(completed_job_ids)
 
-    total_revenue = sum(float(j.bid_amount or 0.0) for j in completed_jobs)
+    total_revenue = sum(float(j.bid_amount or 0.0) for j in completed_jobs_current_year)
     total_profit = 0.0
 
-    for job in completed_jobs:
+    for job in completed_jobs_current_year:
         if not job.job_id:
             continue
         financials = financials_by_job_id.get(int(job.job_id))
@@ -140,8 +154,9 @@ def get_dashboard_summary(user_id: int) -> Dict[str, Any]:
     return {
         "user_id": user_id,
         "metrics": {
+            "current_year": current_year,
             "active_jobs": len(active_jobs),
-            "completed_jobs": len(completed_jobs),
+            "completed_jobs": len(completed_jobs_current_year),
             "awaiting_approval_jobs": status_counts.get("awaiting_approval", 0),
             "completed_not_invoiced_jobs": status_counts.get("completed", 0),
             "total_revenue": round(total_revenue, 2),

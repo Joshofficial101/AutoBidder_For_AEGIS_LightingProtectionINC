@@ -52,20 +52,38 @@ class BidCalculator:
         """
         self.item_index: Dict[str, List[PriceItem]] = {}
 
-        # Common keywords to index
-        keywords = [
-            "air terminal", "lightning rod", "terminal",
-            "conductor", "cable", "wire", "downlead",
-            "ground rod", "grounding", "electrode",
-            "bonding", "clamp", "connector",
-            "labor", "installation"
-        ]
+        # Vendors use different trade names for the same component. Index each
+        # bid concept through a controlled synonym group, and include category,
+        # material, and manufacturer metadata from the adaptive importer.
+        keyword_aliases = {
+            "air terminal": ("air terminal", "lightning rod", "strike termination", "strike terminal", "finial"),
+            "lightning rod": ("lightning rod", "air terminal", "strike termination", "strike terminal"),
+            "terminal": ("air terminal", "lightning rod", "strike termination", "terminal"),
+            "conductor": ("conductor", "cable", "downlead", "down conductor", "main conductor"),
+            "cable": ("cable", "conductor", "downlead", "down conductor"),
+            "wire": ("wire", "conductor", "cable", "bonding jumper"),
+            "downlead": ("downlead", "down conductor", "conductor", "cable"),
+            "ground rod": ("ground rod", "grounding rod", "earth rod", "ground electrode", "grounding electrode", "earth electrode"),
+            "grounding": ("grounding", "ground rod", "earth rod", "ground electrode", "grounding electrode"),
+            "electrode": ("electrode", "ground rod", "earth rod"),
+            "bonding": ("bonding", "bond connector", "bonding jumper", "equipotential"),
+            "clamp": ("clamp", "holder", "fastener", "support", "saddle", "clip"),
+            "connector": ("connector", "coupler", "splice", "fitting", "clamp"),
+            "labor": ("labor", "labour", "installation"),
+            "installation": ("installation", "install", "labor", "labour"),
+        }
 
-        for keyword in keywords:
+        for keyword, aliases in keyword_aliases.items():
             self.item_index[keyword] = []
             for item in self.price_catalog:
-                # Check if keyword appears in item name or code
-                if keyword.lower() in item.name.lower() or keyword.lower() in item.code.lower():
+                searchable = " ".join(filter(None, [
+                    item.name,
+                    item.code,
+                    item.category,
+                    item.material_type,
+                    item.manufacturer,
+                ])).lower()
+                if any(alias in searchable for alias in aliases):
                     self.item_index[keyword].append(item)
 
     def find_item(self, search_term: str, prefer_material: Optional[str] = None, max_price: Optional[float] = None) -> Optional[PriceItem]:
@@ -85,7 +103,8 @@ class BidCalculator:
         if not candidates:
             # Fallback: search all items
             for item in self.price_catalog:
-                if search_term.lower() in item.name.lower():
+                searchable = " ".join(filter(None, [item.name, item.code, item.category, item.material_type])).lower()
+                if search_term.lower() in searchable:
                     candidates.append(item)
 
         if not candidates:
@@ -150,6 +169,7 @@ class BidCalculator:
                 - soil_type: str (optional)
                 - has_metal_roof: bool (optional)
                 - preferred_material: str (optional, 'copper' or 'aluminum')
+                - material_markup_pct: float (optional, default 0.0)
                 - labor_markup_pct: float (optional, default 20.0)
                 - overhead_pct: float (optional, default 10.0)
                 - profit_pct: float (optional, default 10.0)
@@ -173,6 +193,7 @@ class BidCalculator:
         # Step 2: Create bid object with pricing settings
         bid = Bid(
             project_name=project_data.get("project_name", "Lightning Protection Bid"),
+            material_markup_pct=project_data.get("material_markup_pct", 0.0),
             labor_markup_pct=project_data.get("labor_markup_pct", 20.0),
             overhead_pct=project_data.get("overhead_pct", 10.0),
             profit_pct=project_data.get("profit_pct", 10.0),

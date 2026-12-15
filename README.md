@@ -1,47 +1,27 @@
-# LightningBid
+# BidMotive
 
-React + Tauri desktop application with a local FastAPI backend for lightning protection bid workflows.
+Run **setup.cmd** once with Python 3.10+ and Node.js LTS installed, then open **run_web.cmd**. The website runs at http://127.0.0.1:5173 and the API at http://127.0.0.1:8765.
 
-## Current Stack
+## Where to make changes
 
-- Desktop shell: `desktop_app/src-tauri` (Tauri)
-- Frontend UI: `desktop_app/frontend` (React + Vite + TypeScript)
-- Local backend API: `api_local` (FastAPI)
-- Shared business logic: `src` (calculators, parsers, exporters, models)
+| Task | Location |
+| --- | --- |
+| Navigation, session and screen switching | web_app/src/App.tsx |
+| Login, dashboard, bidding, jobs, job files, settings, calendar and reports | web_app/src/screens/ (one file per screen) |
+| Shared preferences, session, dates and downloads | web_app/src/shared/ |
+| Browser API requests and types | web_app/src/api/ |
+| Request handlers and application services | api_local/app/routers/ and api_local/app/services/ |
+| Import prices → calculate quantities → price a bid | src/adapters/excel_loader.py → src/compliance/ → src/calculator/bid_calc.py |
+| PDF and Excel output | src/exporters/ |
+| Database, backups and migrations | src/database/ |
+| Checks and operational scripts | tests/ and tools/ |
 
-## Project Layout
+The web app uses uploaded prices and manual dimensions. The scanner and desktop launcher are archived, not installed. See [archive notes](Keep_Safe_Old_launcher/README.md). Older design notes in docs describe past versions; see [deployment](docs/WEB_DEPLOYMENT.md) for current setup.
 
-- `api_local/` API routers, schemas, and services
-- `desktop_app/` desktop shell, sidecar wiring, frontend
-- `src/` core domain logic reused by API services
-- `docs/` architecture and feature docs
-- `tests/` utility and integration test scripts
-- `tools/` operational scripts (security scan, etc.)
+## Local files
 
-## Setup (Windows)
+Keep data/, src/database/app.db and its backups. Do not share live data or local archives. The .venv and web_app/node_modules directories contain installed dependencies, not application source.
 
-1. Install Python 3.9+, Node.js, and Rust toolchain (for Tauri).
-2. Run:
+## Verify
 
-```cmd
-setup.cmd
-```
-
-## Launch Desktop App
-
-```cmd
-run_desktop.cmd
-```
-
-## Frontend-Only Build/Preview
-
-```cmd
-run_frontend_safe.cmd
-```
-
-## Notes
-
-- Legacy Flet UI files were removed; React+Tauri is the active UI path.
-- Structure reference: `docs/PROJECT_STRUCTURE.md`
-- API documentation: `api_local/docs/API_V1.md`
-- Security/observability: `docs/SECURITY_OBSERVABILITY.md`
+Run the two verify scripts listed in .github/workflows/verify.yml with the project Python environment. Run npm run build inside web_app. Interactive API docs: http://127.0.0.1:8765/api/v1/docs.

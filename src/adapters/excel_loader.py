@@ -1,380 +1,416 @@
-"""
-Enhanced Excel Loader for Lightning Protection Pricing Sheets
+"""Adaptive pricing-catalog importer for varied vendor workbook layouts."""
 
-This module handles complex Excel formats including:
-- Multiple sheets
-- Variable header row positions
-- Merged cells
-- Different column name variations
-- Missing or empty rows
-"""
+from __future__ import annotations
 
 from pathlib import Path
-import pandas as pd
+import csv
+import math
+import re
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
 import openpyxl
-from typing import List, Optional, Dict, Tuple
+import pandas as pd
+
 from src.models.items import PriceItem
 
 
-def _resolve_sheet_name(requested_sheet: str, available_sheets: List[str]) -> Optional[str]:
-    normalized_requested = (requested_sheet or "").strip()
-    if not normalized_requested:
-        return None
+PRICE_POLICIES = {"auto", "sell", "list", "net", "cost"}
+PRICE_FIELDS = ("sell_price", "list_price", "net_price", "cost_price", "total_price")
 
-    if normalized_requested in available_sheets:
-        return normalized_requested
+ALIASES: Dict[str, Sequence[str]] = {
+    "code": (
+        "part number", "part no", "part #", "part", "sku", "item number", "item no",
+        "item code", "product code", "catalog number", "catalog no", "model number",
+        "stock number", "stock no", "vendor item", "product id", "material code",
+    ),
+    "name": (
+        "product description", "item description", "material description", "description",
+        "product name", "item name", "material name", "product", "details", "name",
+    ),
+    "material_type": ("material type", "material", "finish material"),
+    "category": ("product category", "product class", "item category", "category", "class", "type"),
+    "manufacturer": ("manufacturer", "brand", "vendor", "supplier", "make"),
+    "unit": ("unit of measure", "pricing unit", "price unit", "uom", "unit", "per", "measure"),
+    "package_quantity": (
+        "standard packaging qty", "standard package qty", "package quantity", "pack quantity",
+        "case quantity", "case pack", "pack qty", "case qty", "units per case", "carton qty",
+    ),
+    "quantity": ("order quantity", "line quantity", "quantity", "qty"),
+    "list_price": ("list unit price", "list price", "msrp", "retail price", "catalog price", "rrp"),
+    "sell_price": (
+        "customer unit price", "selling unit price", "sell price", "selling price", "customer price",
+        "charge price", "charged price", "price each", "each price", "unit price", "sales price", "price",
+    ),
+    "net_price": ("net unit price", "net price", "net cost", "dealer net"),
+    "cost_price": (
+        "our unit cost", "purchase unit cost", "material unit cost", "dealer cost", "purchase cost",
+        "wholesale cost", "buy price", "our cost", "unit cost", "material cost", "cost each", "cost",
+    ),
+    "total_price": (
+        "extended material cost", "extended cost", "total material cost", "line total", "total cost",
+        "extended price", "total price", "amount",
+    ),
+    "labor_rate": ("labor rate", "labor cost", "labor each", "install rate", "installation cost", "labor"),
+    "currency": ("currency code", "currency", "curr"),
+}
 
-    for sheet in available_sheets:
-        if sheet.strip().lower() == normalized_requested.lower():
-            return sheet
-
-    return None
-
-
-def _find_header_row(ws, max_rows_to_check: int = 20) -> Optional[int]:
-    """
-    Find the row that contains column headers.
-    
-    Looks for common header keywords in the first few rows.
-    Returns 0-indexed row number (for pandas) or None if not found.
-    """
-    header_keywords = [
-        "code", "item", "part", "description", "name", "price", "cost",
-        "unit", "uom", "labor", "material", "type", "category"
-    ]
-    
-    for row_idx in range(min(max_rows_to_check, ws.max_row)):
-        row_values = [str(cell.value or "").lower().strip() for cell in ws[row_idx + 1]]
-        # Check if this row contains multiple header keywords
-        matches = sum(1 for val in row_values for keyword in header_keywords if keyword in val)
-        if matches >= 3:  # Found at least 3 header keywords
-            return row_idx
-    
-    return 0  # Default to first row
+NEGATIVE_PRICE_TERMS = {
+    "upc", "barcode", "weight", "qty", "quantity", "pack", "case", "percent", "percentage",
+    "discount", "margin", "date", "year", "lead", "length", "width", "height",
+}
 
 
-def _normalize_column_name(name: str) -> str:
-    """Normalize column names for matching."""
-    if pd.isna(name) or name is None:
+def _normalize(value: Any) -> str:
+    if value is None or (isinstance(value, float) and math.isnan(value)):
         return ""
-    return str(name).strip().lower().replace("_", " ").replace("-", " ")
+    text = str(value).strip().lower().replace("&", " and ")
+    text = re.sub(r"[_\-\/\\]+", " ", text)
+    text = re.sub(r"[^a-z0-9#% ]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
-def _map_columns(df: pd.DataFrame) -> Dict[str, Optional[str]]:
-    """
-    Map DataFrame columns to our expected fields.
-    
-    Returns a dictionary mapping field names to column names.
-    """
-    col_map = {}
-    normalized_cols = {_normalize_column_name(col): col for col in df.columns}
-    
-    # Code/Part Number
-    code_patterns = ["code", "item code", "part", "part #", "part number", "part no", "sku", "item number", "no", "no.", "number", "#"]
-    col_map["code"] = next((normalized_cols.get(pat) for pat in code_patterns if pat in normalized_cols), None)
-    
-    # Name/Description
-    name_patterns = ["name", "description", "desc", "item", "material name", "product", "item name"]
-    col_map["name"] = next((normalized_cols.get(pat) for pat in name_patterns if pat in normalized_cols), None)
-    
-    # Material Type (prefer actual MATERIAL column over category)
-    material_patterns = ["material", "material type"]
-    col_map["material_type"] = next((normalized_cols.get(pat) for pat in material_patterns if pat in normalized_cols), None)
-    
-    # If no material column, fall back to category
-    if not col_map["material_type"]:
-        type_patterns = ["type", "category", "cat", "class"]
-        col_map["material_type"] = next((normalized_cols.get(pat) for pat in type_patterns if pat in normalized_cols), None)
-    
-    # Unit
-    unit_patterns = ["unit", "uom", "units", "unit of measure", "measure"]
-    col_map["unit"] = next((normalized_cols.get(pat) for pat in unit_patterns if pat in normalized_cols), None)
-    
-    # Unit Price (prioritize LIST PRICE for ERICO files)
-    price_patterns = ["list price", "price", "unit price", "unit_cost", "cost", "unit cost", "price each", "each"]
-    col_map["unit_price"] = next((normalized_cols.get(pat) for pat in price_patterns if pat in normalized_cols), None)
-    
-    # Labor Rate
-    labor_patterns = ["labor", "labor rate", "labor_cost", "labor cost", "install", "installation", "labor each"]
-    col_map["labor_rate"] = next((normalized_cols.get(pat) for pat in labor_patterns if pat in normalized_cols), None)
-    
-    return col_map
+def _clean_text(value: Any) -> str:
+    if value is None or pd.isna(value):
+        return ""
+    value = str(value).strip()
+    return "" if value.lower() in {"nan", "none", "null", "n/a", "na"} else value
 
 
-def _parse_price(value: any) -> Optional[float]:
-    """Parse a price value from various formats."""
-    if pd.isna(value) or value is None:
+def _parse_number(value: Any) -> Optional[float]:
+    if value is None or pd.isna(value):
         return None
-    
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        number = float(value)
+        return number if math.isfinite(number) else None
+    text = str(value).strip()
+    if not text or text.lower() in {"nan", "none", "null", "n/a", "na", "contact factory", "call"}:
+        return None
+    negative = text.startswith("(") and text.endswith(")")
+    text = re.sub(r"(?i)(usd|cad|eur|gbp)", "", text)
+    text = text.replace("$", "").replace("€", "").replace("£", "").replace(",", "").strip()
+    text = text[:-1] if text.endswith("%") else text
+    if negative:
+        text = "-" + text[1:-1]
     try:
-        # Convert to string and clean
-        price_str = str(value).strip()
-        if not price_str or price_str.lower() in ["nan", "none", "n/a", ""]:
-            return None
-        
-        # Remove currency symbols and commas
-        price_str = price_str.replace("$", "").replace(",", "").replace(" ", "")
-        
-        # Handle parentheses (negative values)
-        if price_str.startswith("(") and price_str.endswith(")"):
-            price_str = "-" + price_str[1:-1]
-        
-        return float(price_str)
-    except (ValueError, AttributeError):
+        number = float(text)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError):
         return None
 
 
-def _load_sheet(path: Path, sheet_name: Optional[str] = None, header_row: Optional[int] = None) -> pd.DataFrame:
-    """
-    Load a specific sheet from Excel file.
-    
-    Args:
-        path: Path to Excel file
-        sheet_name: Name of sheet to load (None = first sheet)
-        header_row: Row index to use as header (None = auto-detect)
-    
-    Returns:
-        DataFrame with data
-    """
-    # Use openpyxl to find header row if not specified
-    if header_row is None:
-        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
-        if sheet_name:
-            ws = wb[sheet_name]
-        else:
-            ws = wb.active
-        
-        header_row = _find_header_row(ws)
-        wb.close()
-    
-    # Load with pandas
+def _alias_score(header: str, alias: str) -> float:
+    header_n, alias_n = _normalize(header), _normalize(alias)
+    if not header_n or not alias_n:
+        return 0.0
+    if header_n == alias_n:
+        return 1.0
+    if alias_n in header_n:
+        return 0.88 if len(alias_n) >= 4 else 0.72
+    h_tokens, a_tokens = set(header_n.split()), set(alias_n.split())
+    overlap = len(h_tokens & a_tokens)
+    return (overlap / len(a_tokens)) * 0.75 if overlap else 0.0
+
+
+def _best_semantic(header: str) -> Tuple[Optional[str], float]:
+    best_field, best_score, best_alias_length = None, 0.0, 0
+    for field, aliases in ALIASES.items():
+        for alias in aliases:
+            score = _alias_score(header, alias)
+            if field in PRICE_FIELDS and any(term in _normalize(header).split() for term in NEGATIVE_PRICE_TERMS):
+                score *= 0.12
+            alias_length = len(_normalize(alias))
+            if score > best_score or (score == best_score and alias_length > best_alias_length):
+                best_field, best_score, best_alias_length = field, score, alias_length
+    return best_field, best_score
+
+
+def _combine_headers(rows: Sequence[Sequence[Any]]) -> List[str]:
+    width = max((len(row) for row in rows), default=0)
+    headers: List[str] = []
+    for column in range(width):
+        parts: List[str] = []
+        for row in rows:
+            value = _clean_text(row[column] if column < len(row) else "")
+            if value and (not parts or _normalize(value) != _normalize(parts[-1])):
+                parts.append(value)
+        headers.append(" ".join(parts).strip() or f"column_{column + 1}")
+    return headers
+
+
+def _header_score(headers: Sequence[str]) -> float:
+    matches = [_best_semantic(header) for header in headers]
+    fields = {field for field, score in matches if field and score >= 0.55}
+    score = sum(value for _field, value in matches if value >= 0.55)
+    score += 3.0 if fields & {"code", "name"} else 0.0
+    score += 4.0 if fields & set(PRICE_FIELDS) else 0.0
+    score += 1.0 if "unit" in fields else 0.0
+    return score + min(len(fields), 8) * 0.25
+
+
+def _detect_header(rows: Sequence[Sequence[Any]], limit: int = 60) -> Tuple[int, int, List[str], float]:
+    best = (0, 1, _combine_headers(rows[:1]), -1.0)
+    for start in range(min(limit, len(rows))):
+        single_headers = _combine_headers(rows[start : start + 1])
+        single_score = _header_score(single_headers)
+        if single_score > best[3]:
+            best = (start, 1, single_headers, single_score)
+        if start + 2 <= len(rows):
+            combined_headers = _combine_headers(rows[start : start + 2])
+            combined_score = _header_score(combined_headers)
+            # A second header row must add substantial semantic information.
+            # Otherwise it is normally the first product row (prices, UPCs, URLs).
+            if combined_score >= single_score + 3.0 and combined_score > best[3]:
+                best = (start, 2, combined_headers, combined_score)
+    return best
+
+
+def _read_excel_rows(path: Path, sheet: str) -> List[List[Any]]:
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
-        df = pd.read_excel(
-            path,
-            sheet_name=sheet_name,
-            header=header_row,
-            dtype=str,  # Read as strings first to avoid type issues
-            na_values=["", "N/A", "n/a", "NULL", "null", "None"]
-        )
-        
-        # Clean column names
-        df.columns = [_normalize_column_name(col) for col in df.columns]
-        
-        # Remove completely empty rows
-        df = df.dropna(how='all')
-        
-        return df
-    except Exception as e:
-        raise ValueError(f"Error loading sheet '{sheet_name or 'default'}': {str(e)}")
-
-
-def load_pricing_from_excel(path: Path, sheet_name: Optional[str] = None, 
-                           try_all_sheets: bool = True) -> List[PriceItem]:
-    """
-    Load pricing items from Excel file.
-    
-    Enhanced version that handles:
-    - Multiple sheets (tries all if sheet_name not specified)
-    - Auto-detection of header rows
-    - Merged cells (handled by openpyxl/pandas)
-    - Various column name formats
-    - Missing or empty rows
-    
-    Args:
-        path: Path to Excel file
-        sheet_name: Specific sheet name to load (None = try all sheets)
-        try_all_sheets: If True and sheet_name is None, try all sheets until one works
-    
-    Returns:
-        List of PriceItem objects
-    
-    Raises:
-        ValueError: If file cannot be read or no valid data found
-    """
-    if not path.exists():
-        raise FileNotFoundError(f"Excel file not found: {path}")
-    
-    all_items: List[PriceItem] = []
-    sheets_tried = []
-    
-    requested_sheet = (sheet_name or "").strip() or None
-    available_sheets: List[str] = []
-    requested_sheet_missing = False
-    workbook_open_error: Optional[str] = None
-
-    try:
-        wb = openpyxl.load_workbook(path, read_only=True)
-        available_sheets = list(wb.sheetnames)
+        return [list(row) for row in wb[sheet].iter_rows(values_only=True)]
+    finally:
         wb.close()
-    except Exception as exc:
-        workbook_open_error = str(exc)
 
-    # Get list of sheets to try
-    if requested_sheet:
-        resolved_sheet = _resolve_sheet_name(requested_sheet, available_sheets) if available_sheets else None
-        if resolved_sheet:
-            sheets_to_try = [resolved_sheet]
-        elif available_sheets:
-            # Sheet name did not match; fall back to all sheets instead of hard failing.
-            requested_sheet_missing = True
-            sheets_to_try = available_sheets
-        else:
-            sheets_to_try = [requested_sheet]
-    elif try_all_sheets:
-        sheets_to_try = available_sheets or [None]  # Try default sheet if workbook metadata read fails.
-    else:
-        sheets_to_try = [None]
-    
-    # Try each sheet
-    for current_sheet in sheets_to_try:
-        sheets_tried.append(current_sheet or "default")
+
+def _read_delimited_rows(path: Path) -> List[List[Any]]:
+    last_error: Optional[Exception] = None
+    for encoding in ("utf-8-sig", "utf-8", "cp1252"):
         try:
-            df = _load_sheet(path, sheet_name=current_sheet)
-            
-            if df.empty:
-                print(f"DEBUG: Sheet '{current_sheet or 'default'}' is empty")
+            text = path.read_text(encoding=encoding)
+            if path.suffix.lower() == ".tsv":
+                delimiter = "\t"
+            else:
+                lines = [line for line in text.splitlines()[:80] if line.strip()]
+                delimiter = max(
+                    (",", ";", "\t", "|"),
+                    key=lambda candidate: (
+                        max((line.count(candidate) for line in lines), default=0),
+                        sum(line.count(candidate) > 0 for line in lines),
+                    ),
+                )
+            return [list(row) for row in csv.reader(text.splitlines(), delimiter=delimiter)]
+        except Exception as exc:
+            last_error = exc
+    raise ValueError(f"Unable to read delimited pricing file: {last_error}")
+
+
+def _map_columns(
+    headers: Sequence[str], sample_rows: Sequence[Sequence[Any]], overrides: Optional[Dict[str, str]]
+) -> Tuple[Dict[str, int], Dict[str, float]]:
+    mapping: Dict[str, int] = {}
+    confidence: Dict[str, float] = {}
+    normalized_headers = [_normalize(header) for header in headers]
+    for field, requested_header in (overrides or {}).items():
+        if field in ALIASES and _normalize(requested_header) in normalized_headers:
+            mapping[field] = normalized_headers.index(_normalize(requested_header))
+            confidence[field] = 1.0
+    candidates: List[Tuple[float, str, int]] = []
+    for index, header in enumerate(headers):
+        field, score = _best_semantic(header)
+        if field and score >= 0.55:
+            candidates.append((score, field, index))
+    for score, field, index in sorted(candidates, reverse=True):
+        if field not in mapping and index not in mapping.values():
+            mapping[field], confidence[field] = index, score
+
+    padded = [list(row) + [None] * max(0, len(headers) - len(row)) for row in sample_rows]
+    columns = list(zip(*padded)) if padded else []
+    if "name" not in mapping:
+        scored: List[Tuple[float, int]] = []
+        for index, values in enumerate(columns):
+            strings = [_clean_text(value) for value in values if _clean_text(value)]
+            if strings:
+                numeric_ratio = sum(_parse_number(value) is not None for value in strings) / len(strings)
+                avg_len = sum(len(value) for value in strings) / len(strings)
+                scored.append(((1 - numeric_ratio) * min(avg_len / 28.0, 1.0), index))
+        if scored and max(scored)[0] >= 0.45:
+            score, index = max(scored)
+            mapping["name"], confidence["name"] = index, min(score, 0.65)
+    if "code" not in mapping:
+        for index, values in enumerate(columns):
+            if index in mapping.values():
                 continue
-            
-            print(f"DEBUG: Sheet '{current_sheet or 'default'}' has columns: {list(df.columns)}")
-            
-            # Map columns
-            col_map = _map_columns(df)
-            print(f"DEBUG: Column mapping: {col_map}")
-            
-            # Check for required columns (code is optional if we have name and price)
-            # We need at least: (name OR code) AND unit_price
-            has_name_or_code = col_map["name"] is not None or col_map["code"] is not None
-            has_price = col_map["unit_price"] is not None
-            
-            if not has_price:
-                print(f"DEBUG: Missing price column, trying to find by pattern...")
-                # Try to find price column by looking for numeric columns
-                for col in df.columns:
-                    try:
-                        # Try to parse first few non-empty values as numbers
-                        sample_values = df[col].dropna().head(10)
-                        numeric_count = 0
-                        for val in sample_values:
-                            price = _parse_price(val)
-                            if price is not None and price > 0 and price < 100000:  # Reasonable price range
-                                numeric_count += 1
-                        
-                        if numeric_count >= 3:  # At least 3 valid prices found
-                            col_map["unit_price"] = col
-                            print(f"DEBUG: Found price column by pattern: {col}")
-                            has_price = True
-                            break
-                    except:
-                        pass
-            
-            if not has_name_or_code:
-                print(f"DEBUG: Missing name/code column")
-                continue
-            
-            if not has_price:
-                print(f"DEBUG: Missing price column, trying next sheet")
-                continue
-            
-            print(f"DEBUG: All required columns found! Name: {col_map['name']}, Code: {col_map['code']}, Price: {col_map['unit_price']}")
-            
-            # Parse rows
-            items = []
-            rows_processed = 0
-            for _, row in df.iterrows():
-                rows_processed += 1
-                
-                # Parse price first (required) - skip if no valid price
-                unit_price = None
-                if col_map["unit_price"]:
-                    unit_price = _parse_price(row.get(col_map["unit_price"]))
-                
-                if unit_price is None or unit_price <= 0:
-                    continue  # Skip rows without valid price
-                
-                # Extract code and name fields
-                code = ""
-                if col_map["code"]:
-                    code_val = row.get(col_map["code"], "")
-                    if not pd.isna(code_val):
-                        code = str(code_val).strip()
-                
-                name = ""
-                if col_map["name"]:
-                    name_val = row.get(col_map["name"], "")
-                    if not pd.isna(name_val):
-                        name = str(name_val).strip()
-                
-                # If no code but we have name, generate code from row number
-                if not code and name:
-                    code = f"ITEM-{len(items)+1}"
-                
-                # Skip only if BOTH code and name are empty (after code generation attempt)
-                if not code and not name:
-                    continue  # Skip rows with no identifier
-                
-                # Parse labor rate (optional)
-                labor_rate = None
-                if col_map["labor_rate"]:
-                    labor_rate = _parse_price(row.get(col_map["labor_rate"]))
-                
-                material_type = None
-                if col_map["material_type"]:
-                    val = row.get(col_map["material_type"])
-                    if not pd.isna(val):
-                        material_type = str(val).strip()
-                
-                unit = None
-                if col_map["unit"]:
-                    val = row.get(col_map["unit"])
-                    if not pd.isna(val):
-                        unit = str(val).strip()
-                
-                # Create PriceItem
-                items.append(PriceItem(
-                    code=code or f"ITEM-{len(items)+1}",
-                    name=name or "Unnamed Item",
-                    material_type=material_type if material_type else None,
-                    unit=unit if unit else None,
-                    unit_price=unit_price,
-                    labor_rate=labor_rate
-                ))
-            
-            print(f"DEBUG: Processed {rows_processed} rows, found {len(items)} valid items")
-            
-            if items:
-                all_items.extend(items)
-                print(f"DEBUG: Successfully loaded {len(items)} items from sheet '{current_sheet or 'default'}'")
-                # If we found items and sheet_name was specified, return immediately
-                if sheet_name:
-                    return all_items
-        
-        except Exception as e:
-            # Log error but continue trying other sheets
-            print(f"DEBUG: Error processing sheet '{current_sheet or 'default'}': {str(e)}")
-            import traceback
-            traceback.print_exc()
+            strings = [_clean_text(value) for value in values if _clean_text(value)]
+            if len(strings) >= 3:
+                short_ratio = sum(len(value) <= 32 for value in strings) / len(strings)
+                unique_ratio = len(set(strings)) / len(strings)
+                if short_ratio > 0.8 and unique_ratio > 0.7:
+                    mapping["code"], confidence["code"] = index, 0.45
+                    break
+    return mapping, confidence
+
+
+def _cell(row: Sequence[Any], mapping: Dict[str, int], field: str) -> Any:
+    index = mapping.get(field)
+    return row[index] if index is not None and index < len(row) else None
+
+
+def _basis_quantity(unit_value: str, package_quantity: Optional[float]) -> float:
+    normalized = _normalize(unit_value)
+    if re.search(r"\b(100|hundred|c)\b", normalized):
+        return 100.0
+    if re.search(r"\b(1000|thousand|m)\b", normalized):
+        return 1000.0
+    if any(token in normalized.split() for token in ("case", "pack", "box", "carton")) and package_quantity and package_quantity > 0:
+        return package_quantity
+    return 1.0
+
+
+def _choose_price(prices: Dict[str, Optional[float]], policy: str) -> Tuple[Optional[float], Optional[str]]:
+    orders = {
+        "auto": ("sell_price", "list_price", "net_price", "cost_price", "total_price"),
+        "sell": ("sell_price", "list_price", "net_price", "cost_price", "total_price"),
+        "list": ("list_price", "sell_price", "net_price", "cost_price", "total_price"),
+        "net": ("net_price", "cost_price", "sell_price", "list_price", "total_price"),
+        "cost": ("cost_price", "net_price", "sell_price", "list_price", "total_price"),
+    }
+    for field in orders[policy]:
+        value = prices.get(field)
+        if value is not None and value > 0:
+            return value, field
+    return None, None
+
+
+def _sheet_items(
+    rows: Sequence[Sequence[Any]], sheet_name: str, price_policy: str, overrides: Optional[Dict[str, str]]
+) -> Tuple[List[PriceItem], Dict[str, Any]]:
+    header_row, header_depth, headers, header_score = _detect_header(rows)
+    data_rows = rows[header_row + header_depth :]
+    mapping, field_confidence = _map_columns(headers, data_rows[:100], overrides)
+    warnings: List[str] = []
+    if not ({"name", "code"} & mapping.keys()):
+        warnings.append("No item code or description column could be identified.")
+    if not (set(PRICE_FIELDS) & mapping.keys()):
+        warnings.append("No semantically labeled price or total column could be identified.")
+    items: List[PriceItem] = []
+    skipped_no_price = skipped_no_identity = 0
+    coverage = {field: 0 for field in PRICE_FIELDS}
+    chosen = {field: 0 for field in PRICE_FIELDS}
+    for row_number, row in enumerate(data_rows, start=header_row + header_depth + 1):
+        name, code = _clean_text(_cell(row, mapping, "name")), _clean_text(_cell(row, mapping, "code"))
+        if not name and not code:
+            skipped_no_identity += 1
             continue
-    
+        quantity = _parse_number(_cell(row, mapping, "quantity"))
+        package_quantity = _parse_number(_cell(row, mapping, "package_quantity"))
+        unit = _clean_text(_cell(row, mapping, "unit"))
+        basis = _basis_quantity(unit, package_quantity)
+        prices = {field: _parse_number(_cell(row, mapping, field)) for field in PRICE_FIELDS}
+        if prices["total_price"] and not any(prices[field] for field in PRICE_FIELDS[:-1]) and quantity and quantity > 0:
+            prices["total_price"] = prices["total_price"] / quantity
+        for field, value in tuple(prices.items()):
+            if value is not None and value > 0:
+                coverage[field] += 1
+                if field != "total_price" and basis > 1:
+                    prices[field] = value / basis
+        effective, source = _choose_price(prices, price_policy)
+        if effective is None or source is None:
+            skipped_no_price += 1
+            continue
+        chosen[source] += 1
+        scores = [field_confidence.get(field, 0.0) for field in ("name", "code", source) if field in mapping]
+        row_confidence = sum(scores) / len(scores) if scores else 0.0
+        items.append(PriceItem(
+            code=code or f"{_normalize(sheet_name).upper().replace(' ', '-') or 'ITEM'}-{row_number}",
+            name=name or code, material_type=_clean_text(_cell(row, mapping, "material_type")) or None,
+            category=_clean_text(_cell(row, mapping, "category")) or None,
+            manufacturer=_clean_text(_cell(row, mapping, "manufacturer")) or None,
+            unit=unit or None, unit_price=effective,
+            labor_rate=_parse_number(_cell(row, mapping, "labor_rate")),
+            list_price=prices["list_price"], sell_price=prices["sell_price"],
+            net_price=prices["net_price"], cost_price=prices["cost_price"], total_price=prices["total_price"],
+            price_source=source, package_quantity=package_quantity, price_basis_quantity=basis,
+            currency=_clean_text(_cell(row, mapping, "currency")) or None,
+            source_sheet=sheet_name, source_row=row_number, mapping_confidence=round(row_confidence, 3),
+        ))
+    average = sum(item.mapping_confidence or 0 for item in items) / len(items) if items else 0.0
+    return items, {
+        "sheet": sheet_name, "header_row": header_row + 1, "header_depth": header_depth,
+        "header_score": round(header_score, 3),
+        "mapped_columns": {field: headers[index] for field, index in mapping.items()},
+        "field_confidence": {field: round(score, 3) for field, score in field_confidence.items()},
+        "items_imported": len(items), "price_coverage": coverage, "effective_price_sources": chosen,
+        "average_confidence": round(average, 3), "rows_skipped_no_price": skipped_no_price,
+        "rows_skipped_no_identity": skipped_no_identity, "warnings": warnings,
+    }
+
+
+def load_pricing_catalog(
+    path: Path, sheet_name: Optional[str] = None, try_all_sheets: bool = True,
+    price_policy: str = "auto", column_overrides: Optional[Dict[str, str]] = None,
+) -> Tuple[List[PriceItem], Dict[str, Any]]:
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"Pricing file not found: {path}")
+    policy = _normalize(price_policy) or "auto"
+    if policy not in PRICE_POLICIES:
+        raise ValueError(f"Unsupported price policy '{price_policy}'. Choose auto, sell, list, net, or cost.")
+    suffix = path.suffix.lower()
+    requested_missing = False
+    if suffix in {".csv", ".tsv"}:
+        sheet_names = [path.stem]
+        rows_by_sheet = {path.stem: _read_delimited_rows(path)}
+    elif suffix in {".xlsx", ".xlsm"}:
+        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        available = list(wb.sheetnames)
+        wb.close()
+        if sheet_name:
+            resolved = next((name for name in available if name.strip().lower() == sheet_name.strip().lower()), None)
+            requested_missing = resolved is None
+            sheet_names = [resolved] if resolved else (available if try_all_sheets else [])
+        else:
+            sheet_names = available if try_all_sheets else available[:1]
+        rows_by_sheet = {name: _read_excel_rows(path, name) for name in sheet_names}
+    elif suffix == ".xls":
+        workbook = pd.ExcelFile(path)
+        available = workbook.sheet_names
+        if sheet_name:
+            resolved = next((name for name in available if name.strip().lower() == sheet_name.strip().lower()), None)
+            requested_missing = resolved is None
+            sheet_names = [resolved] if resolved else (available if try_all_sheets else [])
+        else:
+            sheet_names = available if try_all_sheets else available[:1]
+        rows_by_sheet = {
+            name: pd.read_excel(path, sheet_name=name, header=None, dtype=object).where(lambda x: pd.notna(x), None).values.tolist()
+            for name in sheet_names
+        }
+    else:
+        raise ValueError("Pricing file must be .xlsx, .xlsm, .xls, .csv, or .tsv.")
+    reports, all_items = [], []
+    for current_sheet in sheet_names:
+        items, report = _sheet_items(rows_by_sheet[current_sheet], current_sheet, policy, column_overrides)
+        reports.append(report)
+        all_items.extend(items)
+    unique: Dict[str, PriceItem] = {}
+    for item in all_items:
+        key = _normalize(item.code) or f"{_normalize(item.name)}|{item.unit_price}"
+        unique.setdefault(key, item)
+    all_items = list(unique.values())
     if not all_items:
-        tried_sheets_display = ", ".join(sheets_tried) if sheets_tried else "(none)"
-        extra_details: List[str] = []
-        if requested_sheet_missing:
-            extra_details.append(
-                f"Requested sheet '{requested_sheet}' was not found. "
-                f"Available sheets: {', '.join(available_sheets)}."
-            )
-        elif requested_sheet and available_sheets:
-            extra_details.append(
-                f"Requested sheet: {requested_sheet}. "
-                f"Available sheets: {', '.join(available_sheets)}."
-            )
-        if workbook_open_error and not available_sheets:
-            extra_details.append(f"Workbook open error: {workbook_open_error}.")
-        extra_line = ("\n" + "\n".join(extra_details)) if extra_details else ""
+        details = "; ".join(f"{r['sheet']}: {', '.join(r['warnings']) or 'no priced item rows'}" for r in reports)
         raise ValueError(
-            f"Could not extract pricing data from {path.name}.\n"
-            f"Tried sheets: {tried_sheets_display}{extra_line}\n"
-            f"Please check that the Excel file has columns for: Code/Part, Name/Description, and Price."
+            f"Could not identify priced materials in {path.name}. {details}. "
+            "Use clear headers such as Description plus List Price, Customer Price, Net Price, or Unit Cost."
         )
-    
-    return all_items
+    coverage = {field: sum(report["price_coverage"][field] for report in reports) for field in PRICE_FIELDS}
+    sources = {field: sum(report["effective_price_sources"][field] for report in reports) for field in PRICE_FIELDS}
+    warnings = [warning for report in reports for warning in report["warnings"]]
+    if requested_missing:
+        warnings.insert(0, f"Requested sheet '{sheet_name}' was not found; compatible sheets were analyzed instead.")
+    confidence = sum(item.mapping_confidence or 0 for item in all_items) / len(all_items)
+    return all_items, {
+        "file_name": path.name, "price_policy": policy, "items_imported": len(all_items),
+        "sheets_analyzed": len(reports), "sheets_used": [r["sheet"] for r in reports if r["items_imported"]],
+        "price_coverage": coverage, "effective_price_sources": sources, "confidence": round(confidence, 3),
+        "warnings": warnings, "sheet_details": reports,
+    }
+
+
+def load_pricing_from_excel(
+    path: Path, sheet_name: Optional[str] = None, try_all_sheets: bool = True,
+    price_policy: str = "auto", column_overrides: Optional[Dict[str, str]] = None,
+    return_report: bool = False,
+) -> Any:
+    """Backward-compatible entry point; now accepts Excel and delimited files."""
+    items, report = load_pricing_catalog(path, sheet_name, try_all_sheets, price_policy, column_overrides)
+    return (items, report) if return_report else items

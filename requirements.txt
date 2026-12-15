@@ -1,43 +1,11 @@
-# LightningBid Requirements
-# Install with: pip install -r requirements.txt
-
-# Data validation and models
-pydantic>=2.0.0
-
-# Excel file handling
+# BidMotive launch-MVP runtime. PDF plan scanning is intentionally excluded.
+pydantic>=2.7,<3.0
 pandas>=2.0.0
 openpyxl>=3.1.0
-
-# PDF handling (reading spec PDFs)
-pdfplumber>=0.10.0
-pdfminer-six>=20251230    # Security floor for known pdfminer vulnerabilities
-
-# OPTIMIZED PDF parsing (10x faster than pdfplumber)
-PyMuPDF>=1.24.0          # Fast PDF text extraction for CAD drawings
-
-# PDF generation (for submittal packages)
+xlrd>=2.0.1
 reportlab>=4.0.0
-
-# Security + auth
-cryptography>=46.0.5      # Security floor for known ECC validation issue
-
-# JavaScript execution for validation
-PyExecJS>=1.5.1
-
-# Secure Password Hashing
+cryptography>=46.0.5
 bcrypt>=4.1.2
-
-# Advanced PDF Parsing (for CAD-style building plans)
-# These enable OCR and computer vision features
-pdf2image>=1.16.0        # Convert PDF pages to images
-pytesseract>=0.3.10      # OCR text extraction from drawings
-Pillow>=12.1.1           # Security floor for known PSD parsing issue
-opencv-python>=4.8.0     # Computer vision for line/shape detection
-numpy>=1.24.0            # Required by opencv
-
-# Note: pytesseract requires Tesseract-OCR to be installed on your system
-# Windows: Download from https://github.com/UB-Mannheim/tesseract/wiki
-# After installing, add Tesseract to your PATH or set pytesseract.pytesseract.tesseract_cmd
-
-# Optional: for future GUI development
-# tkinter (comes with Python, no install needed)
+fastapi>=0.121.1,<0.122
+starlette>=0.49.1,<0.51
+uvicorn[standard]>=0.30,<0.31

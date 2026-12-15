@@ -272,6 +272,117 @@ def _down_add_project_workplans(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE IF EXISTS ProjectWorkPlans;")
 
 
+def _up_add_plan_saas_foundation(conn: sqlite3.Connection) -> None:
+    if _table_exists(conn, "ProjectWorkPlans"):
+        columns = _table_columns(conn, "ProjectWorkPlans")
+        if "current_revision" not in columns:
+            conn.execute(
+                "ALTER TABLE ProjectWorkPlans ADD COLUMN current_revision INTEGER NOT NULL DEFAULT 0;"
+            )
+        if "version_token" not in columns:
+            conn.execute("ALTER TABLE ProjectWorkPlans ADD COLUMN version_token TEXT;")
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS StoredObjects (
+            object_id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            provider TEXT NOT NULL,
+            storage_key TEXT NOT NULL UNIQUE,
+            original_file_name TEXT NOT NULL,
+            content_type TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            storage_class TEXT NOT NULL DEFAULT 'STANDARD',
+            created_at TEXT NOT NULL,
+            last_accessed_at TEXT,
+            deleted_at TEXT,
+            FOREIGN KEY (user_id) REFERENCES Users (user_id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS WorkPlanRevisions (
+            revision_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            work_plan_id INTEGER NOT NULL,
+            project_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            revision_number INTEGER NOT NULL,
+            version_token TEXT NOT NULL,
+            source_object_id TEXT,
+            plan_payload_json TEXT NOT NULL,
+            change_summary TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE(work_plan_id, revision_number),
+            FOREIGN KEY (work_plan_id) REFERENCES ProjectWorkPlans (work_plan_id) ON DELETE CASCADE,
+            FOREIGN KEY (project_id) REFERENCES Projects (project_id) ON DELETE CASCADE,
+            FOREIGN KEY (user_id) REFERENCES Users (user_id) ON DELETE CASCADE,
+            FOREIGN KEY (source_object_id) REFERENCES StoredObjects (object_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS PlanReviewJobs (
+            job_id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            source_object_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            progress INTEGER NOT NULL,
+            stage TEXT NOT NULL,
+            request_json TEXT NOT NULL,
+            result_json TEXT,
+            error TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES Users (user_id) ON DELETE CASCADE,
+            FOREIGN KEY (source_object_id) REFERENCES StoredObjects (object_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS AuditEvents (
+            audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            action TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            correlation_id TEXT,
+            metadata_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES Users (user_id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_workplanrevisions_user_project
+            ON WorkPlanRevisions (user_id, project_id, revision_number DESC);
+        CREATE INDEX IF NOT EXISTS idx_planreviewjobs_user_status
+            ON PlanReviewJobs (user_id, status, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_storeobjects_user_created
+            ON StoredObjects (user_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_auditevents_user_created
+            ON AuditEvents (user_id, created_at DESC);
+        """
+    )
+
+
+def _down_add_plan_saas_foundation(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        DROP TABLE IF EXISTS AuditEvents;
+        DROP TABLE IF EXISTS PlanReviewJobs;
+        DROP TABLE IF EXISTS WorkPlanRevisions;
+        DROP TABLE IF EXISTS StoredObjects;
+        """
+    )
+
+
+def _up_add_material_markup_setting(conn: sqlite3.Connection) -> None:
+    if not _table_exists(conn, "BidSettings"):
+        return
+    if "material_markup_pct" not in _table_columns(conn, "BidSettings"):
+        conn.execute("ALTER TABLE BidSettings ADD COLUMN material_markup_pct REAL DEFAULT 0;")
+
+
+def _down_add_material_markup_setting(conn: sqlite3.Connection) -> None:
+    # SQLite column removal would require rebuilding this table. Retaining a
+    # nullable/defaulted calculation input is a safe rollback behavior.
+    return
+
+
 MIGRATIONS: List[Migration] = [
     Migration(
         migration_id="20260220_001_projects_drop_customer_id",
@@ -302,6 +413,18 @@ MIGRATIONS: List[Migration] = [
         description="Add persisted project work plan storage",
         up=_up_add_project_workplans,
         down=_down_add_project_workplans,
+    ),
+    Migration(
+        migration_id="20260815_006_plan_saas_foundation",
+        description="Add private objects, durable plan jobs, revisions, and audit events",
+        up=_up_add_plan_saas_foundation,
+        down=_down_add_plan_saas_foundation,
+    ),
+    Migration(
+        migration_id="20261028_007_bid_material_markup",
+        description="Persist material markup in bid calculation settings",
+        up=_up_add_material_markup_setting,
+        down=_down_add_material_markup_setting,
     ),
 ]
 
