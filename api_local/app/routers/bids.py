@@ -77,6 +77,8 @@ def _build_payload_from_preview_request(payload: BidPreviewRequest) -> dict:
 def _build_payload_from_base64_request(payload: BidPreviewBase64Request, pricing_temp_path: Path) -> dict:
     return {
         "pricing_file_path": str(pricing_temp_path),
+        "confirmation_key": payload.confirmation_key,
+        "quote_digest": payload.quote_digest,
         "pricing_sheet": payload.pricing_sheet,
         "pricing_policy": payload.pricing_policy.value,
         "pricing_column_overrides": payload.pricing_column_overrides,
@@ -413,7 +415,7 @@ def export_pdf(payload: BidPreviewRequest) -> Response:
         export_bid_pdf(request_payload, output_path)
         return _download_response(
             output_path,
-            f"{safe_name}_submittal.pdf",
+            f"{safe_name}_proposal.pdf",
             "application/pdf",
         )
     except PayloadTooLargeError as exc:
@@ -459,7 +461,7 @@ def export_pdf_base64(payload: BidPreviewBase64Request) -> Response:
         export_bid_pdf(request_payload, output_path)
         return _download_response(
             output_path,
-            f"{safe_name}_submittal.pdf",
+            f"{safe_name}_proposal.pdf",
             "application/pdf",
         )
     except binascii.Error:

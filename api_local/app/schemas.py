@@ -78,6 +78,8 @@ class WorkerIn(ApiModel):
 
 
 class BidPreviewRequest(ApiModel):
+    confirmation_key: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    quote_digest: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     # Legacy local-only contract. Existence is checked by the service only when
     # the operator explicitly enables server paths; request validation must not
     # become a filesystem-existence oracle on a public server.
@@ -123,6 +125,8 @@ class BidPreviewRequest(ApiModel):
 
 
 class BidPreviewBase64Request(ApiModel):
+    confirmation_key: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    quote_digest: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     file_name: Optional[str] = Field(default=None, min_length=1, max_length=255)
     pricing_file_base64: str = Field(min_length=1, max_length=MAX_EXCEL_BASE64_CHARS)
     pricing_sheet: Optional[str] = Field(default=None, min_length=1, max_length=120)
@@ -163,7 +167,16 @@ class BidPreviewBase64Request(ApiModel):
         return value
 
 
+class QuotedMaterial(ApiModel):
+    sku: str
+    name: str
+    unit: Optional[str]
+    unit_price: float
+    quantity: float
+
+
 class SectionSummary(ApiModel):
+    materials: List[QuotedMaterial]
     name: str
     items: int
     material_total: float
@@ -219,6 +232,8 @@ class CalculationBreakdown(ApiModel):
 
 
 class BidPreviewResponse(ApiModel):
+    quote_digest: str
+    missing_materials: List[str]
     project_name: str
     subtotal: float
     total_with_markup: float

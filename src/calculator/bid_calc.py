@@ -39,6 +39,7 @@ class BidCalculator:
         """
         self.price_catalog = price_catalog
         self.compliance_code = compliance_code
+        self.material_overrides = {}
 
         # Build a quick lookup dictionary for finding items by keywords
         self._build_item_index()
@@ -155,6 +156,15 @@ class BidCalculator:
         
         return None
 
+    def _selected_item(self, role, automatic):
+        sku = self.material_overrides.get(role)
+        if not sku:
+            return automatic()
+        matches = [item for item in self.price_catalog if item.code.casefold() == sku.casefold()]
+        if len(matches) != 1:
+            raise ValueError(f"SKU '{sku}' for {role.replace('_', ' ')} must match exactly one priced catalog row.")
+        return matches[0]
+
     def calculate_bid(self, project_data: Dict[str, Any]) -> Bid:
         """
         Main method: Calculate complete bid for a project.
@@ -188,6 +198,11 @@ class BidCalculator:
         else:  # NFPA 780
             compliance = NFPA780Compliance.check_compliance(project_data)
 
+        self.material_overrides = project_data.get("material_skus") or {}
+        if not isinstance(self.material_overrides, dict) or any(
+            not isinstance(sku, str) for sku in self.material_overrides.values()
+        ):
+            raise ValueError("Material overrides must be catalog SKUs.")
         compliance = self._apply_component_overrides(compliance, project_data)
 
         # Step 2: Create bid object with pricing settings
@@ -242,6 +257,7 @@ class BidCalculator:
             )
             bid.sections.append(bonding_section)
 
+        bid.missing_materials = [item for section in bid.sections for item in section.missing_materials]
         return bid
 
     def _apply_component_overrides(self, compliance: Dict[str, Any], project_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -309,9 +325,11 @@ class BidCalculator:
         quantity = requirements["total"]
 
         # Find air terminal item from catalog (max $100 to avoid specialty items)
-        item = self.find_item("air terminal", prefer_material=material, max_price=100)
-        if not item:
-            item = self.find_item("terminal", max_price=100)  # fallback
+        item = self._selected_item("air_terminals", lambda:
+            self.find_item("air terminal", prefer_material=material, max_price=100)
+            or self.find_item("terminal", max_price=100))
+        if quantity > 0 and not item:
+            section.missing_materials.append("Air terminals")
 
         if item:
             material_cost = quantity * item.unit_price
@@ -335,9 +353,11 @@ class BidCalculator:
         total_length = requirements["total_length_ft"]
 
         # Find conductor cable
-        item = self.find_item("conductor", prefer_material=material)
-        if not item:
-            item = self.find_item("cable", prefer_material=material)
+        item = self._selected_item("conductors", lambda:
+            self.find_item("conductor", prefer_material=material)
+            or self.find_item("cable", prefer_material=material))
+        if total_length > 0 and not item:
+            section.missing_materials.append("Conductor cable")
 
         if item:
             # Cable typically priced per foot
@@ -355,9 +375,10 @@ class BidCalculator:
 
         # Add fasteners/supports (every 3 ft)
         supports_needed = math.ceil(total_length / 3)
-        support_item = self.find_item("clamp")
-        if not support_item:
-            support_item = self.find_item("connector")
+        support_item = self._selected_item("supports", lambda:
+            self.find_item("clamp") or self.find_item("connector"))
+        if supports_needed > 0 and not support_item:
+            section.missing_materials.append("Cable supports")
 
         if support_item:
             material_cost = supports_needed * support_item.unit_price
@@ -381,9 +402,10 @@ class BidCalculator:
         num_rods = requirements["total_rods"]
 
         # Find ground rod item
-        item = self.find_item("ground rod")
-        if not item:
-            item = self.find_item("grounding")
+        item = self._selected_item("grounding", lambda:
+            self.find_item("ground rod") or self.find_item("grounding"))
+        if num_rods > 0 and not item:
+            section.missing_materials.append("Ground rods")
 
         if item:
             material_cost = num_rods * item.unit_price
@@ -408,9 +430,11 @@ class BidCalculator:
         wire_length = requirements.get("bonding_wire_ft", num_connections * 10)
 
         # Bonding wire
-        item = self.find_item("bonding", prefer_material=material)
-        if not item:
-            item = self.find_item("wire", prefer_material=material)
+        item = self._selected_item("bonding", lambda:
+            self.find_item("bonding", prefer_material=material)
+            or self.find_item("wire", prefer_material=material))
+        if wire_length > 0 and not item:
+            section.missing_materials.append("Bonding wire")
 
         if item:
             material_cost = wire_length * item.unit_price

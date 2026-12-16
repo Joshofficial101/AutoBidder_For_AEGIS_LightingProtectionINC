@@ -383,6 +383,23 @@ def _down_add_material_markup_setting(conn: sqlite3.Connection) -> None:
     return
 
 
+def _up_quote_snapshots(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS QuoteSnapshots (
+            bid_id INTEGER PRIMARY KEY REFERENCES Bids(bid_id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES Users(user_id),
+            confirmation_key TEXT,
+            quote_digest TEXT NOT NULL,
+            snapshot_json TEXT NOT NULL,
+            UNIQUE(user_id, confirmation_key)
+        )
+    """)
+
+
+def _down_quote_snapshots(conn: sqlite3.Connection) -> None:
+    raise ValueError("Quote snapshots contain saved quote history and cannot be dropped by rollback.")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(
         migration_id="20260220_001_projects_drop_customer_id",
@@ -426,6 +443,8 @@ MIGRATIONS: List[Migration] = [
         up=_up_add_material_markup_setting,
         down=_down_add_material_markup_setting,
     ),
+    Migration("20261215_008_quote_snapshots", "Freeze confirmed quotes and track retries",
+              _up_quote_snapshots, _down_quote_snapshots),
 ]
 
 

@@ -39,6 +39,7 @@ class BidSection(BaseModel):
     """
     name: str  # 'Air Terminals', 'Down Conductors', 'Grounding System', etc.
     line_items: List[BidLineItem] = Field(default_factory=list)
+    missing_materials: List[str] = Field(default_factory=list)
 
     @property
     def total_material(self) -> float:
@@ -102,6 +103,8 @@ class Bid(BaseModel):
     rounding_increment: float = 0.0
     rounding_mode: str = "none"  # none | nearest | up | down
     custom_pricing_adjustments: List[CustomPricingAdjustment] = Field(default_factory=list)
+    missing_materials: List[str] = Field(default_factory=list)
+    saved_final_amount: Optional[float] = None
 
     @property
     def subtotal_material(self) -> float:
@@ -218,8 +221,10 @@ class Bid(BaseModel):
         else:
             rounded_units = math.floor(units)
         rounded_amount = rounded_units * increment
-        return rounded_amount - amount
+        return max(rounded_amount, self.minimum_bid_amount or 0.0) - amount
 
     @property
     def adjusted_final_bid_amount(self) -> float:
+        if self.saved_final_amount is not None:
+            return self.saved_final_amount
         return self.amount_after_minimum_floor + self.rounding_adjustment

@@ -30,6 +30,8 @@ export function BiddingView({
   const [preferredMaterial, setPreferredMaterial] = useState("copper");
   const [workers, setWorkers] = useState<WorkerInput[]>([{ ...EMPTY_WORKER_INPUT }]);
   const [preview, setPreview] = useState<BidPreviewResponse | null>(null);
+  const [materialSkus, setMaterialSkus] = useState<Record<string, string>>({});
+  const reviewedInput = useRef<{ file: File | null; inputs: string; key: string; digest: string } | null>(null);
   const [isRestoringDraft, setIsRestoringDraft] = useState(false);
   const [draftReady, setDraftReady] = useState(false);
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
@@ -406,8 +408,8 @@ export function BiddingView({
     if (typeof roofAreaValue !== "number" || roofAreaValue <= 0) {
       return "Enter roof area in square feet.";
     }
-    if (typeof cornersValue !== "number" || cornersValue < 1) {
-      return "Enter the number of roof corners.";
+    if (typeof cornersValue !== "number" || cornersValue < 1 || !Number.isInteger(cornersValue)) {
+      return "Enter a whole number of roof corners.";
     }
     if (typeof computedPerimeterValue !== "number" || computedPerimeterValue <= 0) {
       return "Enter perimeter, or fill in both roof length and roof width so perimeter can be calculated.";
@@ -416,6 +418,8 @@ export function BiddingView({
   };
 
   const resetBiddingWorkspace = (nextPricingPath?: string) => {
+    reviewedInput.current = null;
+    setMaterialSkus({});
     setPricingPath(nextPricingPath ?? readDefaultPricingFilePath(userId));
     setPricingSheet("");
     setPricingFile(null);
@@ -567,6 +571,9 @@ export function BiddingView({
       num_corners: Math.max(1, Math.round(toNumber(numCorners) ?? 4)),
       preferred_material: preferredMaterial,
       has_metal_roof: false,
+      material_skus: Object.fromEntries(
+        Object.entries(materialSkus).filter(([, sku]) => sku.trim()).map(([role, sku]) => [role, sku.trim()]),
+      ),
       material_markup_pct: profilePayload.material_markup_pct,
       labor_markup_pct: profilePayload.labor_markup_pct,
       overhead_pct: profilePayload.overhead_pct,
@@ -586,6 +593,17 @@ export function BiddingView({
       })),
     },
     workers: buildWorkersPayload(),
+  });
+
+  const quoteInputs = (payload: ReturnType<typeof buildSharedBidPayload>) =>
+    JSON.stringify([pricingPath.trim(), payload]);
+  const previewIsCurrent = !!preview && reviewedInput.current?.file === pricingFile &&
+    reviewedInput.current.inputs === quoteInputs(buildSharedBidPayload(getActiveProfileSettings()));
+  const canFinalize = previewIsCurrent && !preview?.missing_materials.length;
+  const reviewedPayload = (profile: BiddingProfileSettings) => ({
+    ...buildSharedBidPayload(profile),
+    quote_digest: reviewedInput.current?.digest,
+    confirmation_key: reviewedInput.current?.key,
   });
 
   const buildExportFileName = (extension: "xlsx" | "pdf"): string => {
@@ -622,6 +640,9 @@ export function BiddingView({
             pricing_file_path: trimmedPricingPath,
             ...sharedPayload,
           });
+      const key = reviewedInput.current?.digest === payload.quote_digest
+        ? reviewedInput.current.key : crypto.randomUUID();
+      reviewedInput.current = { file: pricingFile, inputs: quoteInputs(sharedPayload), key, digest: payload.quote_digest };
       setPreview(payload);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Preview failed");
@@ -631,6 +652,7 @@ export function BiddingView({
   };
 
   const handleConfirmBidToJobs = async () => {
+    if (!canFinalize) return;
     const trimmedPricingPath = pricingPath.trim();
     if (!pricingFile && !(LEGACY_SERVER_PATHS_ENABLED && trimmedPricingPath)) {
       setError("Choose a pricing file before confirming.");
@@ -648,7 +670,7 @@ export function BiddingView({
     setExportNotice(null);
 
     try {
-      const sharedPayload = buildSharedBidPayload(profilePayload);
+      const sharedPayload = reviewedPayload(profilePayload);
       const payload = pricingFile
         ? await confirmBidUpload(pricingFile, sharedPayload)
         : await confirmBid({
@@ -671,6 +693,7 @@ export function BiddingView({
   };
 
   const handleExportExcel = async () => {
+    if (!canFinalize) return;
     const trimmedPricingPath = pricingPath.trim();
     if (!pricingFile && !(LEGACY_SERVER_PATHS_ENABLED && trimmedPricingPath)) {
       setError("Choose a pricing file before exporting.");
@@ -689,7 +712,7 @@ export function BiddingView({
     setExportNotice(null);
 
     try {
-      const sharedPayload = buildSharedBidPayload(profilePayload);
+      const sharedPayload = reviewedPayload(profilePayload);
       const filename = buildExportFileName("xlsx");
       const blob = pricingFile
         ? await exportBidExcelUpload(pricingFile, sharedPayload)
@@ -721,6 +744,7 @@ export function BiddingView({
   };
 
   const handleExportPdf = async () => {
+    if (!canFinalize) return;
     const trimmedPricingPath = pricingPath.trim();
     if (!pricingFile && !(LEGACY_SERVER_PATHS_ENABLED && trimmedPricingPath)) {
       setError("Choose a pricing file before exporting.");
@@ -739,7 +763,7 @@ export function BiddingView({
     setExportNotice(null);
 
     try {
-      const sharedPayload = buildSharedBidPayload(profilePayload);
+      const sharedPayload = reviewedPayload(profilePayload);
       const filename = buildExportFileName("pdf");
       const blob = pricingFile
         ? await exportBidPdfUpload(pricingFile, sharedPayload)
@@ -1157,12 +1181,32 @@ export function BiddingView({
             </div>
           </details>
           <h3>Sections</h3>
+          {!previewIsCurrent && <p role="status">Quote inputs changed. Preview again before confirming or exporting.</p>}
+          {preview.missing_materials.length > 0 && (
+            <p role="alert">Missing prices: {preview.missing_materials.join(", ")}. Update the price list or enter matching catalog SKUs below, then preview again.</p>
+          )}
+          <details>
+            <summary>Correct material matches</summary>
+            <div className="form-grid">
+              {Object.entries({ air_terminals: "Air terminals", conductors: "Conductor cable", supports: "Cable supports", grounding: "Ground rods", bonding: "Bonding wire" }).map(([role, label]) => (
+                <label key={role}>{label} SKU
+                  <input value={materialSkus[role] ?? ""} placeholder="Automatic match"
+                    onChange={(event) => setMaterialSkus({ ...materialSkus, [role]: event.target.value })} />
+                </label>
+              ))}
+            </div>
+          </details>
           <ul className="job-list">
             {preview.sections.map((section) => (
               <li key={section.name}>
                 <div className="job-primary">
                   <strong>{section.name}</strong>
                   <span>{section.items} items</span>
+                  {section.materials.map((item, index) => (
+                    <span key={`${item.sku}-${index}`}>
+                      {item.sku} · {item.name} · {item.quantity.toLocaleString()} {item.unit ?? "units"} × ${item.unit_price.toFixed(2)}
+                    </span>
+                  ))}
                 </div>
                 <div className="job-secondary">
                   <span>{money.format(section.material_total)}</span>
@@ -1185,7 +1229,7 @@ export function BiddingView({
               className="nav-item"
               type="button"
               onClick={() => void handleConfirmBidToJobs()}
-              disabled={isBusy || isConfirmingBid || isExportingExcel || isExportingPdf}
+              disabled={!canFinalize || isBusy || isConfirmingBid || isExportingExcel || isExportingPdf}
             >
               {isConfirmingBid ? "Confirming..." : "Confirm Bid to Jobs"}
             </button>
@@ -1193,7 +1237,7 @@ export function BiddingView({
               className="nav-item"
               type="button"
               onClick={() => void handleExportExcel()}
-              disabled={isBusy || isConfirmingBid || isExportingExcel || isExportingPdf}
+              disabled={!canFinalize || isBusy || isConfirmingBid || isExportingExcel || isExportingPdf}
             >
               {isExportingExcel ? "Exporting Excel..." : "Export Excel"}
             </button>
@@ -1201,9 +1245,9 @@ export function BiddingView({
               className="nav-item"
               type="button"
               onClick={() => void handleExportPdf()}
-              disabled={isBusy || isConfirmingBid || isExportingExcel || isExportingPdf}
+              disabled={!canFinalize || isBusy || isConfirmingBid || isExportingExcel || isExportingPdf}
             >
-              {isExportingPdf ? "Exporting PDF..." : "Export PDF"}
+              {isExportingPdf ? "Exporting PDF..." : "Export Proposal PDF"}
             </button>
           </div>
         </article>

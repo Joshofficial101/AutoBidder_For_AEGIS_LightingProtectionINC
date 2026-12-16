@@ -309,7 +309,7 @@ def export_job_pdf(job_id: int, user_id: int) -> Path:
     export_dir.mkdir(parents=True, exist_ok=True)
     project_label = _safe_name(job.project_name or f"job_{job_id}")
     timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S_%f")
-    output_path = export_dir / f"{project_label}_job_{job_id}_submittal_{timestamp}.pdf"
+    output_path = export_dir / f"{project_label}_job_{job_id}_proposal_{timestamp}.pdf"
 
     exporter = PDFSubmittalExporter()
     generated_path = exporter.export_submittal(bid, output_path, compliance_code=compliance_code)

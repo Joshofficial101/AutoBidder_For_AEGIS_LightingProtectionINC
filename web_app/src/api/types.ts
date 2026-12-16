@@ -56,6 +56,8 @@ export type VerifyPasswordResponse = {
 };
 
 export type BidPreviewRequest = {
+  quote_digest?: string;
+  confirmation_key?: string;
   pricing_file_path: string;
   pricing_sheet?: string;
   pricing_policy?: "auto" | "sell" | "list" | "net" | "cost";
@@ -66,6 +68,8 @@ export type BidPreviewRequest = {
 };
 
 export type BidPreviewUploadRequest = {
+  quote_digest?: string;
+  confirmation_key?: string;
   pricing_sheet?: string;
   pricing_policy?: "auto" | "sell" | "list" | "net" | "cost";
   pricing_column_overrides?: Record<string, string>;
@@ -80,6 +84,7 @@ export type BidPreviewBase64Request = BidPreviewUploadRequest & {
 };
 
 export type SectionSummary = {
+  materials: Array<{ sku: string; name: string; unit: string | null; unit_price: number; quantity: number }>;
   name: string;
   items: number;
   material_total: number;
@@ -139,6 +144,8 @@ export type BidPreviewResponse = {
   labor_total: number;
   calculation_breakdown: CalculationBreakdown;
   sections: SectionSummary[];
+  quote_digest: string;
+  missing_materials: string[];
   pricing_import: {
     file_name: string;
     price_policy: string;

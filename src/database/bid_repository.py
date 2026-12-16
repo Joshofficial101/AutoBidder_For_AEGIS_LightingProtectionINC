@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 from pathlib import Path
@@ -51,16 +52,19 @@ class BidRepository:
         )
         return [{"project_id": r[0], "name": r[1]} for r in rows]
     
-    def get_or_create_project(self, user_id: int, project_name: str, project_data: Dict[str, Any]) -> int:
+    def get_or_create_project(self, user_id: int, project_name: str, project_data: Dict[str, Any], *, cursor=None) -> int:
         project_name = (project_name or "Untitled Project").strip()
-        row = self.db.fetchone(
+        executor = cursor or self.db
+        row = (cursor.execute if cursor else self.db.fetchone)(
             "SELECT project_id FROM Projects WHERE user_id = ? AND name = ?;",
             (user_id, project_name)
         )
+        if cursor:
+            row = cursor.fetchone()
         timestamp = datetime.utcnow().isoformat()
         if row:
             project_id = row[0]
-            self.db.execute(
+            executor.execute(
                 """
                 UPDATE Projects
                 SET building_height_ft = ?, roof_area_sqft = ?, perimeter_ft = ?, num_corners = ?,
@@ -80,7 +84,7 @@ class BidRepository:
             )
             return project_id
         
-        cur = self.db.execute(
+        cur = executor.execute(
             """
             INSERT INTO Projects (
                 user_id, name, building_height_ft, roof_area_sqft, perimeter_ft,
@@ -109,12 +113,14 @@ class BidRepository:
         bid: Bid,
         workers: List[Dict[str, Any]],
         compliance_code: str = "DUAL",
+        *,
+        cursor=None,
     ) -> int:
         timestamp = datetime.utcnow().isoformat()
         # A bid is one business record. Persist its settings, workers, sections,
         # and line items in one transaction so a mid-write failure cannot leave
         # an incomplete quote in the database.
-        with self.db.transaction() as cursor:
+        with (nullcontext(cursor) if cursor is not None else self.db.transaction()) as cursor:
             cursor.execute(
                 """
                 INSERT INTO Bids (
@@ -124,7 +130,7 @@ class BidRepository:
                 """,
                 (
                     user_id, project_id, timestamp, compliance_code, bid.subtotal,
-                    bid.total_with_markup, bid.adjusted_final_bid_amount,
+                    bid.total_with_markup, round(bid.adjusted_final_bid_amount, 2),
                     bid.subtotal_material, bid.subtotal_labor,
                 ),
             )
@@ -240,6 +246,13 @@ class BidRepository:
         )
         if not bid_row:
             return None
+        snapshot_row = self.db.fetchone(
+            "SELECT snapshot_json FROM QuoteSnapshots WHERE bid_id = ?;", (bid_id,)
+        )
+        if snapshot_row:
+            snapshot = json.loads(snapshot_row[0])
+            snapshot["bid"] = Bid.model_validate(snapshot["bid"])
+            return snapshot
         
         project_id = bid_row[0]
         project_row = self.db.fetchone(
@@ -297,6 +310,7 @@ class BidRepository:
         
         bid_obj = Bid(
             project_name=project_data.get("project_name", "Lightning Protection Bid"),
+            saved_final_amount=bid_row[4],
             material_markup_pct=settings["material_markup_pct"],
             labor_markup_pct=settings["labor_markup_pct"],
             overhead_pct=settings["overhead_pct"],

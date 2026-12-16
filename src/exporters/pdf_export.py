@@ -1,13 +1,5 @@
 """
-PDF Submittal Generator
-
-Creates professional PDF submittal packages that include:
-- Cover sheet with project info
-- Compliance certifications (UL 96A, NFPA 780)
-- Material list
-- Technical specifications
-
-This is what gets sent to the client along with the bid.
+PDF proposal generator for lightning protection estimates.
 """
 
 from pathlib import Path
@@ -23,9 +15,7 @@ from datetime import date
 
 class PDFSubmittalExporter:
     """
-    Generates PDF submittal packages for lightning protection bids.
-
-    Creates a multi-page PDF with cover sheet, compliance info, and material list.
+    Generates a proposal with a price, scope, and material list.
     """
 
     def __init__(self, contractor_name: str = "Lightning Protection Contractor",
@@ -76,7 +66,7 @@ class PDFSubmittalExporter:
 
     def export_submittal(self, bid: Bid, output_path: Path, compliance_code: str = "UL 96A") -> Path:
         """
-        Generate complete PDF submittal package.
+        Generate a proposal (historical method name retained for callers).
 
         Args:
             bid: The Bid object
@@ -102,11 +92,7 @@ class PDFSubmittalExporter:
         story.extend(self._create_cover_page(bid, compliance_code))
         story.append(PageBreak())
 
-        # Page 2: Compliance certification
-        story.extend(self._create_compliance_page(bid, compliance_code))
-        story.append(PageBreak())
-
-        # Page 3: Material list
+        # Page 2: Material list
         story.extend(self._create_material_list_page(bid))
 
         # Build PDF
@@ -119,7 +105,7 @@ class PDFSubmittalExporter:
 
         # Title
         title = Paragraph(
-            "Lightning Protection System<br/>Submittal Package",
+            "Lightning Protection Proposal",
             self.styles['CustomTitle']
         )
         content.append(title)
@@ -129,8 +115,8 @@ class PDFSubmittalExporter:
         project_data = [
             ['Project Name:', bid.project_name],
             ['Date:', date.today().strftime('%B %d, %Y')],
-            ['Compliance Standard:', compliance_code],
-            ['Total Bid Amount:', f"${bid.final_bid_amount:,.2f}"],
+            ['Estimating basis:', compliance_code],
+            ['Total Bid Amount:', f"${bid.adjusted_final_bid_amount:,.2f}"],
         ]
 
         project_table = Table(project_data, colWidths=[2*inch, 4*inch])
@@ -176,55 +162,18 @@ class PDFSubmittalExporter:
         content.append(contractor_table)
         content.append(Spacer(1, 0.5*inch))
 
-        # Certification statement
-        cert_text = f"""
-        This submittal package certifies that the proposed lightning protection system
-        complies with <b>{compliance_code}</b> standards. All materials and installation
-        methods meet or exceed the requirements of the applicable codes and standards.
-        """
-        content.append(Paragraph(cert_text, self.styles['CustomBody']))
-
-        return content
-
-    def _create_compliance_page(self, bid: Bid, compliance_code: str):
-        """Create the compliance certification page."""
-        content = []
-
-        content.append(Paragraph(f"{compliance_code} Compliance Certification", self.styles['CustomTitle']))
-        content.append(Spacer(1, 0.2*inch))
-
-        # Compliance sections
-        if compliance_code == "UL 96A":
-            sections = [
-                ("Air Terminals", "Air terminals installed per UL 96A Section 4.1. Maximum 20 ft spacing on roof perimeter and edges. Minimum height 10 inches above protected surface."),
-                ("Conductors", "Main conductors and down conductors per UL 96A Section 4.2. Minimum two-way path to ground. 8-inch minimum bending radius maintained throughout."),
-                ("Grounding", "Ground electrodes per UL 96A Section 4.3. Minimum 10 ft depth. Ground resistance tested to verify <25 ohms."),
-                ("Bonding", "All metal bodies within 6 ft of system bonded per UL 96A Section 4.4."),
-            ]
-        else:  # NFPA 780
-            sections = [
-                ("Air Terminals", "Air terminals installed per NFPA 780 Chapter 4. Maximum 25 ft spacing. Strike termination devices positioned to intercept lightning strikes."),
-                ("Conductors", "Main and down conductors per NFPA 780 Chapter 4. Two-way path to ground minimum. Proper bonding at all interconnections."),
-                ("Grounding", "Grounding electrodes per NFPA 780 Chapter 4. Ground ring system recommended for optimal performance."),
-                ("Bonding", "Comprehensive bonding of all metal objects per NFPA 780 Chapter 4. Metal roof bonding included where applicable."),
-            ]
-
-        for section_name, section_text in sections:
-            content.append(Paragraph(section_name, self.styles['SectionHeader']))
-            content.append(Paragraph(section_text, self.styles['CustomBody']))
-            content.append(Spacer(1, 0.15*inch))
-
-        # Materials certification
-        content.append(Spacer(1, 0.3*inch))
-        content.append(Paragraph("Materials Certification", self.styles['SectionHeader']))
-        materials_text = """
-        All materials used in this installation are listed and labeled per the applicable
-        standard. Copper and aluminum components meet minimum conductivity requirements.
-        All fasteners, connectors, and grounding electrodes are approved for lightning
-        protection system use.
-        """
-        content.append(Paragraph(materials_text, self.styles['CustomBody']))
-
+        content.append(Paragraph("Scope and assumptions", self.styles['SectionHeader']))
+        content.append(Paragraph(
+            "This estimate covers the materials and labor described in the quote. Quantities are based "
+            "on the dimensions entered and the selected price list. Verify site conditions, quantities "
+            "and material suitability before ordering or installation.",
+            self.styles['CustomBody'],
+        ))
+        content.append(Paragraph(
+            "This proposal is not a design, inspection report, or certification of compliance. "
+            "Engineering, inspections and certification are excluded unless separately agreed in writing.",
+            self.styles['CustomBody'],
+        ))
         return content
 
     def _create_material_list_page(self, bid: Bid):

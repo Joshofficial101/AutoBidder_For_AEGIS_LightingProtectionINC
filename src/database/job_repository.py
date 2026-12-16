@@ -35,7 +35,9 @@ class JobRepository:
         bid_id: int,
         user_id: int,
         scheduled_date: Optional[str] = None,
-        assigned_crew: Optional[List[str]] = None
+        assigned_crew: Optional[List[str]] = None,
+        *,
+        cursor=None,
     ) -> int:
         """
         Create a new job from an accepted bid.
@@ -59,11 +61,11 @@ class JobRepository:
         ) VALUES (?, ?, 'awaiting_approval', ?, ?, ?, ?);
         """
         
-        self.db.execute(sql, (bid_id, user_id, scheduled_date, crew_json, now, now))
-        job_id = self.db._cursor.lastrowid
+        executor = cursor or self.db
+        job_id = executor.execute(sql, (bid_id, user_id, scheduled_date, crew_json, now, now)).lastrowid
         
         # Log activity
-        self._log_activity(job_id, user_id, "job_created", "Job created from bid")
+        self._log_activity(job_id, user_id, "job_created", "Job created from bid", cursor=cursor)
         
         return job_id
     
@@ -532,7 +534,9 @@ class JobRepository:
         job_id: int,
         user_id: int,
         activity_type: str,
-        description: str
+        description: str,
+        *,
+        cursor=None,
     ) -> int:
         """Internal method to log job activity."""
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -542,8 +546,7 @@ class JobRepository:
         VALUES (?, ?, ?, ?, ?);
         """
         
-        self.db.execute(sql, (job_id, user_id, activity_type, description, now))
-        return self.db._cursor.lastrowid
+        return (cursor or self.db).execute(sql, (job_id, user_id, activity_type, description, now)).lastrowid
     
     def add_note(self, job_id: int, user_id: int, note: str) -> int:
         """Add a note to a job."""

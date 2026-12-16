@@ -1,5 +1,7 @@
 from pathlib import Path
 import math
+import hashlib
+import json
 import sys
 from typing import Any, Dict, List
 
@@ -215,14 +217,27 @@ def _build_bid_from_payload(payload: Dict[str, Any]):
 
     if not project_data.get("project_name"):
         project_data["project_name"] = "Lightning Protection Project"
-    if not project_data.get("building_height_ft"):
-        project_data["building_height_ft"] = 35.0
-    if not project_data.get("roof_area_sqft"):
-        project_data["roof_area_sqft"] = 5000.0
-    if not project_data.get("perimeter_ft"):
-        import math
-        side_length = math.sqrt(project_data["roof_area_sqft"])
-        project_data["perimeter_ft"] = side_length * 4
+    def positive(field, label):
+        raw = project_data.get(field)
+        try:
+            value = float(raw) if not isinstance(raw, bool) else 0.0
+        except (ValueError, TypeError, OverflowError):
+            value = 0.0
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"Enter a positive {label}.")
+        project_data[field] = value
+        return value
+
+    positive("building_height_ft", "building height")
+    positive("roof_area_sqft", "roof area")
+    if project_data.get("perimeter_ft") is None:
+        project_data["perimeter_ft"] = 2 * (positive("length_ft", "roof length") +
+                                             positive("width_ft", "roof width"))
+    positive("perimeter_ft", "roof perimeter")
+    corners = positive("num_corners", "roof corner count")
+    if not corners.is_integer():
+        raise ValueError("Roof corner count must be a whole number.")
+    project_data["num_corners"] = int(corners)
 
     try:
         price_catalog, pricing_import = load_pricing_from_excel(
@@ -241,8 +256,32 @@ def _build_bid_from_payload(payload: Dict[str, Any]):
     return bid, workers, compliance_code, project_data, pricing_import
 
 
+def _snapshot(bid, workers, compliance_code, project_data):
+    return {
+        "bid": bid.model_dump(mode="json"),
+        "workers": workers,
+        "compliance_code": compliance_code,
+        "project_data": project_data,
+        "settings": bid.model_dump(mode="json", exclude={"sections"}),
+    }
+
+
+def _quote_digest(snapshot):
+    return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+
+
+def _require_complete_quote(bid):
+    if bid.missing_materials:
+        raise ValueError("Add prices for required materials: " + ", ".join(bid.missing_materials) + ".")
+
+
+def _require_matching_preview(payload, digest):
+    if payload.get("quote_digest") and payload["quote_digest"] != digest:
+        raise ValueError("The quote changed since preview. Preview it again before confirming or exporting.")
+
+
 def preview_bid(payload: Dict[str, Any]) -> Dict[str, Any]:
-    bid, _workers, _compliance_code, _project_data, pricing_import = _build_bid_from_payload(payload)
+    bid, workers, compliance_code, project_data, pricing_import = _build_bid_from_payload(payload)
 
     custom_adjustment_entries = [
         {
@@ -276,6 +315,8 @@ def preview_bid(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     return {
         "project_name": bid.project_name,
+        "quote_digest": _quote_digest(_snapshot(bid, workers, compliance_code, project_data)),
+        "missing_materials": bid.missing_materials,
         "subtotal": bid.subtotal,
         "total_with_markup": bid.total_with_markup,
         "final_bid_amount": final_bid_amount,
@@ -289,6 +330,12 @@ def preview_bid(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "material_total": s.total_material,
                 "labor_total": s.total_labor,
                 "section_total": s.section_total,
+                "materials": [
+                    {"sku": item.price_item.code, "name": item.price_item.name,
+                     "unit": item.price_item.unit, "unit_price": item.price_item.unit_price,
+                     "quantity": item.quantity}
+                    for item in s.line_items if item.price_item.code != "LABOR"
+                ],
             }
             for s in bid.sections
         ],
@@ -297,52 +344,64 @@ def preview_bid(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def export_bid_excel(payload: Dict[str, Any], output_path: Path) -> Path:
-    bid, workers, _compliance_code, _project_data, _pricing_import = _build_bid_from_payload(payload)
+    bid, workers, compliance_code, project_data, _pricing_import = _build_bid_from_payload(payload)
+    _require_complete_quote(bid)
+    _require_matching_preview(payload, _quote_digest(_snapshot(bid, workers, compliance_code, project_data)))
     exporter = ExcelBidExporter()
     return exporter.export_bid(bid, output_path, workers=workers)
 
 
 def export_bid_pdf(payload: Dict[str, Any], output_path: Path) -> Path:
-    bid, _workers, compliance_code, _project_data, _pricing_import = _build_bid_from_payload(payload)
+    bid, workers, compliance_code, project_data, _pricing_import = _build_bid_from_payload(payload)
+    _require_complete_quote(bid)
+    _require_matching_preview(payload, _quote_digest(_snapshot(bid, workers, compliance_code, project_data)))
     exporter = PDFSubmittalExporter()
     return exporter.export_submittal(bid, output_path, compliance_code=compliance_code)
 
 
 def confirm_bid_to_job(payload: Dict[str, Any], user_id: int) -> Dict[str, Any]:
     bid, workers, compliance_code, project_data, _pricing_import = _build_bid_from_payload(payload)
-
+    _require_complete_quote(bid)
+    digest = _quote_digest(_snapshot(bid, workers, compliance_code, project_data))
+    _require_matching_preview(payload, digest)
+    key = payload.get("confirmation_key") or f"legacy:{digest}"
+    bid.saved_final_amount = round(bid.adjusted_final_bid_amount, 2)
     db = DBConnector()
-    bid_repo = BidRepository(db)
-    job_repo = JobRepository(db)
-
-    project_id = bid_repo.get_or_create_project(
-        user_id=user_id,
-        project_name=str(project_data.get("project_name") or bid.project_name),
-        project_data=project_data,
-    )
-    bid_id = bid_repo.create_bid(
-        user_id=user_id,
-        project_id=project_id,
-        bid=bid,
-        workers=workers,
-        compliance_code=compliance_code,
-    )
-    job_id = job_repo.create_job_from_bid(
-        bid_id=bid_id,
-        user_id=user_id,
-        scheduled_date=None,
-        assigned_crew=[worker.get("name", "").strip() for worker in workers if str(worker.get("name") or "").strip()],
-    )
-
-    return {
-        "user_id": user_id,
-        "project_id": int(project_id),
-        "bid_id": int(bid_id),
-        "job_id": int(job_id),
-        "project_name": str(bid.project_name),
-        "final_bid_amount": round(float(bid.adjusted_final_bid_amount), 2),
-        "status": "awaiting_approval",
-    }
+    try:
+        with db.transaction() as cursor:
+            existing = cursor.execute("""
+                SELECT q.quote_digest, b.project_id, b.bid_id, j.job_id, j.status
+                FROM QuoteSnapshots q
+                JOIN Bids b ON b.bid_id = q.bid_id
+                LEFT JOIN Jobs j ON j.bid_id = b.bid_id AND j.user_id = q.user_id
+                WHERE q.user_id = ? AND q.confirmation_key = ?
+            """, (user_id, key)).fetchone()
+            if existing:
+                saved_digest, project_id, bid_id, job_id, status = existing
+                if saved_digest != digest or job_id is None:
+                    raise ValueError("This confirmation was already used. Preview a new quote to confirm again.")
+            else:
+                bid_repo = BidRepository(db)
+                project_id = bid_repo.get_or_create_project(
+                    user_id, bid.project_name, project_data, cursor=cursor,
+                )
+                bid_id = bid_repo.create_bid(user_id, project_id, bid, workers, compliance_code, cursor=cursor)
+                job_id = JobRepository(db).create_job_from_bid(
+                    bid_id, user_id, assigned_crew=[worker["name"].strip() for worker in workers
+                                                   if worker.get("name", "").strip()], cursor=cursor,
+                )
+                cursor.execute("""
+                    INSERT INTO QuoteSnapshots (bid_id, user_id, confirmation_key, quote_digest, snapshot_json)
+                    VALUES (?, ?, ?, ?, ?)
+                """, (bid_id, user_id, key, digest, json.dumps(_snapshot(bid, workers, compliance_code, project_data))))
+                status = "awaiting_approval"
+        return {
+            "user_id": user_id, "project_id": project_id, "bid_id": bid_id,
+            "job_id": job_id, "project_name": bid.project_name,
+            "final_bid_amount": bid.saved_final_amount, "status": status,
+        }
+    finally:
+        db.close()
 
 
 def save_bid_autosave(user_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:

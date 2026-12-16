@@ -349,6 +349,8 @@ async function confirmBidBase64(
   payload: BidPreviewUploadRequest,
 ): Promise<BidConfirmResponse> {
   const base64Payload: BidPreviewBase64Request = {
+    quote_digest: payload.quote_digest,
+    confirmation_key: payload.confirmation_key,
     file_name: file.name,
     pricing_file_base64: await fileToBase64(file),
     pricing_sheet: payload.pricing_sheet,
@@ -372,6 +374,8 @@ async function confirmBidBase64(
   const nativePath = getNativeFilePath(file);
   if (nativePath) {
     return confirmBid({
+      quote_digest: payload.quote_digest,
+      confirmation_key: payload.confirmation_key,
       pricing_file_path: nativePath,
       pricing_sheet: payload.pricing_sheet,
       pricing_policy: payload.pricing_policy,
@@ -389,6 +393,7 @@ async function confirmBidBase64(
 
 async function exportBidExcelBase64(file: File, payload: BidPreviewUploadRequest): Promise<Blob> {
   const base64Payload: BidPreviewBase64Request = {
+    quote_digest: payload.quote_digest,
     file_name: file.name,
     pricing_file_base64: await fileToBase64(file),
     pricing_sheet: payload.pricing_sheet,
@@ -412,6 +417,7 @@ async function exportBidExcelBase64(file: File, payload: BidPreviewUploadRequest
   const nativePath = getNativeFilePath(file);
   if (nativePath) {
     return exportBidExcel({
+      quote_digest: payload.quote_digest,
       pricing_file_path: nativePath,
       pricing_sheet: payload.pricing_sheet,
       pricing_policy: payload.pricing_policy,
@@ -429,6 +435,7 @@ async function exportBidExcelBase64(file: File, payload: BidPreviewUploadRequest
 
 async function exportBidPdfBase64(file: File, payload: BidPreviewUploadRequest): Promise<Blob> {
   const base64Payload: BidPreviewBase64Request = {
+    quote_digest: payload.quote_digest,
     file_name: file.name,
     pricing_file_base64: await fileToBase64(file),
     pricing_sheet: payload.pricing_sheet,
@@ -452,6 +459,7 @@ async function exportBidPdfBase64(file: File, payload: BidPreviewUploadRequest):
   const nativePath = getNativeFilePath(file);
   if (nativePath) {
     return exportBidPdf({
+      quote_digest: payload.quote_digest,
       pricing_file_path: nativePath,
       pricing_sheet: payload.pricing_sheet,
       pricing_policy: payload.pricing_policy,
