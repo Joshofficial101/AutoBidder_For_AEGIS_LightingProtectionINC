@@ -1,50 +1,31 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getBidAutosave, getDashboardSummary } from "../api/client";
-import { BidAutosaveResponse, DashboardJobItem, DashboardSummaryResponse } from "../api/types";
-import { money, formatDate } from "../shared/format";
-import { NavKey } from "../shared/preferences";
+import type { BidAutosaveResponse, DashboardSummaryResponse } from "../api/types";
+import { addDays, fromIsoDate, normalizeJobDate, toIsoDate } from "../shared/format";
+import type { JobsSelection } from "./JobsView";
+import { jobsBoardColumns } from "../shared/preferences";
 
-function JobList({
-  title,
-  jobs,
-  emptyText,
-}: {
-  title: string;
-  jobs: DashboardJobItem[];
-  emptyText: string;
-}) {
-  return (
-    <article className="panel">
-      <h2>{title}</h2>
-      {jobs.length === 0 ? (
-        <p>{emptyText}</p>
-      ) : (
-        <ul className="job-list">
-          {jobs.map((job) => (
-            <li key={job.job_id}>
-              <div className="job-primary">
-                <strong>{job.project_name}</strong>
-                <span>{job.status_display}</span>
-              </div>
-              <div className="job-secondary">
-                <span>{money.format(job.bid_amount || 0)}</span>
-                <span>{formatDate(job.scheduled_date)}</span>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-    </article>
-  );
-}
+const jobDate = (value?: string | null) => {
+  const date = normalizeJobDate(value);
+  return date ? fromIsoDate(date).toLocaleDateString() : "Not scheduled";
+};
+
+const reasonLabels = {
+  missed_start: "Missed scheduled start",
+  no_crew: "No crew assigned",
+  approval: "Awaiting approval",
+  invoice: "Ready for invoice entry",
+};
 
 export function DashboardView({
-  onNavigate,
+  onOpenJobs,
+  onOpenCalendar,
   onCreateBidding,
   onResumeBidding,
   userId,
 }: {
-  onNavigate: (view: NavKey) => void;
+  onOpenJobs: (selection: JobsSelection) => void;
+  onOpenCalendar: (date: string, mode: "day" | "week") => void;
   onCreateBidding: () => void;
   onResumeBidding: () => void;
   userId: number;
@@ -54,28 +35,39 @@ export function DashboardView({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [draftError, setDraftError] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [schedule, setSchedule] = useState<"today" | "upcoming">("today");
+  const [showAllAttention, setShowAllAttention] = useState(false);
+  const requestInFlight = useRef(false);
 
   const loadSummary = async (background = false) => {
+    if (requestInFlight.current) return;
+    requestInFlight.current = true;
     try {
       if (background) {
         setRefreshing(true);
       } else {
         setLoading(true);
       }
-      setError(null);
       const [summaryResult, autosaveResult] = await Promise.allSettled([getDashboardSummary(), getBidAutosave()]);
       if (summaryResult.status !== "fulfilled") {
         throw summaryResult.reason;
       }
+      if (!Array.isArray(summaryResult.value?.attention_jobs) || !summaryResult.value?.as_of_date) {
+        throw new Error("BidMotive’s API is still running an older version. Stop the original launcher with Ctrl+C, run run_web.cmd again, then retry.");
+      }
       setSummary(summaryResult.value);
+      setLastUpdated(new Date());
+      setError(null);
       if (autosaveResult.status === "fulfilled") {
         setDraftAutosave(autosaveResult.value);
-      } else {
-        setDraftAutosave(null);
       }
+      setDraftError(autosaveResult.status === "rejected");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load dashboard");
     } finally {
+      requestInFlight.current = false;
       if (background) {
         setRefreshing(false);
       } else {
@@ -134,176 +126,163 @@ export function DashboardView({
     );
   }
 
-  const crewAttentionIds = new Set<number>();
-  for (const job of [...summary.overdue_jobs, ...summary.todays_jobs, ...summary.upcoming_jobs]) {
-    if ((job.assigned_crew?.length ?? 0) === 0) {
-      crewAttentionIds.add(job.job_id);
-    }
-  }
-  const crewAttentionCount = crewAttentionIds.size;
-  const topOverdueJob = summary.overdue_jobs[0];
-  const topTodayJob = summary.todays_jobs[0];
-  const topUpcomingJob = summary.upcoming_jobs[0];
-  const draftProjectName = String(draftAutosave?.payload?.summary?.project_name || "").trim();
+  const { metrics, attention_jobs: attentionJobs } = summary;
+  const scheduleJobs = schedule === "today" ? summary.todays_jobs : summary.upcoming_jobs;
+  const scheduleCount = schedule === "today" ? metrics.today_count : metrics.upcoming_count;
+  const draftName = String(draftAutosave?.payload?.summary?.project_name || "").trim();
+  const savedAt = draftAutosave?.updated_at;
+  // Older autosaves store UTC timestamps without an offset.
+  const draftSaved = savedAt ? new Date(/Z$|[+-]\d{2}:\d{2}$/.test(savedAt) ? savedAt : `${savedAt}Z`) : null;
+  const cards = [
+    { label: "Active Jobs", count: metrics.active_jobs, filter: "active" },
+    { label: "Completed Jobs", count: metrics.completed_jobs, filter: "completed_ytd", hint: `Completed in ${metrics.current_year}` },
+    { label: "Awaiting Approval", count: metrics.awaiting_approval_jobs, filter: "awaiting_approval" },
+    { label: "Completed Not Invoiced", count: metrics.completed_not_invoiced_jobs, filter: "completed" },
+  ] as const;
 
   return (
     <>
       <section className="page-intro">
         <div>
           <p className="eyebrow">Workspace overview</p>
-          <h1>Good to see you.</h1>
-          <p>Keep bids moving, spot what needs attention, and stay ahead of the week.</p>
+          <h1>Dashboard</h1>
+          <p>See what needs attention and plan the work ahead.</p>
         </div>
-      </section>
-      {error ? (
-        <section className="panel error-panel">
-          <p>{error}</p>
-        </section>
-      ) : null}
-      <section className="kpi-grid">
-        <article className="panel">
-          <h2>Total Revenue</h2>
-          <p className="kpi-value">{money.format(summary.metrics.total_revenue)}</p>
-          <p className="kpi-meta">{summary.metrics.current_year} completed work</p>
-        </article>
-        <article className="panel">
-          <h2>Net Profit</h2>
-          <p className="kpi-value">{money.format(summary.metrics.total_profit)}</p>
-          <p className="kpi-meta">{summary.metrics.current_year} completed work</p>
-        </article>
-        <article className="panel">
-          <h2>Active Jobs</h2>
-          <p className="kpi-value">{summary.metrics.active_jobs}</p>
-          <p className="kpi-meta">In progress or scheduled</p>
-        </article>
-        <article className="panel">
-          <h2>Completed Jobs</h2>
-          <p className="kpi-value">{summary.metrics.completed_jobs}</p>
-          <p className="kpi-meta">Completed in {summary.metrics.current_year}</p>
-        </article>
-        <article className="panel">
-          <h2>Awaiting Approval</h2>
-          <p className="kpi-value">{summary.metrics.awaiting_approval_jobs}</p>
-          <p className="kpi-meta">Ready to schedule</p>
-        </article>
-        <article className="panel">
-          <h2>Completed Not Invoiced</h2>
-          <p className="kpi-value">{summary.metrics.completed_not_invoiced_jobs}</p>
-          <p className="kpi-meta">Needs invoice follow-up</p>
-        </article>
-      </section>
-
-      <section className="panel-grid">
-        <JobList
-          title="Overdue Jobs"
-          jobs={summary.overdue_jobs}
-          emptyText="No overdue jobs."
-        />
-        <JobList
-          title="Today's Jobs"
-          jobs={summary.todays_jobs}
-          emptyText="No jobs scheduled for today."
-        />
-        <JobList
-          title="Upcoming (7 Days)"
-          jobs={summary.upcoming_jobs}
-          emptyText="No upcoming jobs in the next 7 days."
-        />
-        <article className="panel">
-          <h2>Quick Actions</h2>
-          <div className="action-stack">
-            {draftAutosave?.has_autosave ? (
-              <button className="nav-item" onClick={onResumeBidding} type="button">
-                {draftProjectName ? `Continue ${draftProjectName}` : "Continue Last Project"}
-              </button>
-            ) : null}
-            <button className="nav-item" onClick={onCreateBidding} type="button">
-              Create New Bid
-            </button>
-            <button className="nav-item" onClick={() => onNavigate("jobs")} type="button">
-              Open Jobs Board
-            </button>
-            <button className="nav-item" onClick={() => void loadSummary()} type="button" disabled={refreshing}>
-              {refreshing ? "Refreshing..." : "Refresh Dashboard"}
-            </button>
-            <p className="file-picker-hint">Auto-refreshes every 30 seconds and on window focus.</p>
+        <div className="dashboard-bid-actions">
+          <div className="dashboard-bid-buttons">
+            <button className="primary-cta" type="button" onClick={onCreateBidding}>Create New Bid</button>
+            {draftAutosave?.has_autosave && (
+              <button className="primary-cta" type="button" onClick={onResumeBidding}>Continue Draft</button>
+            )}
           </div>
-        </article>
+          {draftAutosave?.has_autosave && (
+            <small className="dashboard-draft-meta">{draftName || "Untitled draft"}{draftSaved && !Number.isNaN(draftSaved.valueOf()) ? ` · Saved ${draftSaved.toLocaleString()}` : ""}</small>
+          )}
+        </div>
       </section>
 
-      <section className="panel">
-        <div className="settings-section-header">
-          <h2>Action Center</h2>
-          <button className="nav-item compact" onClick={() => void loadSummary()} type="button" disabled={refreshing}>
-            {refreshing ? "Refreshing..." : "Refresh"}
+      <div className="dashboard-controls dashboard-refresh">
+        <small>Last updated: {lastUpdated?.toLocaleTimeString() ?? "—"}</small>
+        <button className="nav-item compact" type="button" onClick={() => void loadSummary(true)} disabled={refreshing}>
+          {refreshing ? "Refreshing…" : "Refresh"}
+        </button>
+      </div>
+      {error && <p className="panel error-panel" role="status">Showing last available data. Refresh failed: {error}</p>}
+      {draftError && <p role="status">Couldn’t check your saved draft. Refresh to try again.</p>}
+
+      <section className="kpi-grid" aria-label="Job counts">
+        {cards.map((card) => (
+          <button className="panel dashboard-kpi" type="button" key={card.filter}
+            onClick={() => onOpenJobs({ filter: card.filter, asOf: summary.as_of_date })}>
+            <span className="dashboard-kpi-label">{card.label}</span>
+            <span className="kpi-value">{card.count}</span>
+            <span className="kpi-meta">{"hint" in card ? card.hint : "View matching jobs"} →</span>
           </button>
+        ))}
+      </section>
+
+      <section className="panel dashboard-pipeline" aria-labelledby="dashboard-pipeline-title">
+        <div className="dashboard-panel-heading">
+          <h2 id="dashboard-pipeline-title">Job Pipeline</h2>
+          <small>Current stage · All dates</small>
         </div>
-        <div className="action-center-grid">
-          <article className="action-center-item">
-            <h3>Awaiting Approval</h3>
-            <p className="action-center-count">{summary.metrics.awaiting_approval_jobs}</p>
-            <p className="action-center-note">Jobs waiting for approval before they can be scheduled.</p>
-            <button className="nav-item compact" onClick={() => onNavigate("jobs")} type="button">
-              Review in Jobs
+        {!summary.pipeline_counts && <p role="status">Restart BidMotive to load stage counts. You can still open each stage.</p>}
+        <ol className="dashboard-pipeline-stages">
+          {jobsBoardColumns.map((stage) => (
+            <li key={stage.key}>
+              <button className={`dashboard-pipeline-stage status-${stage.key}`} type="button"
+                onClick={() => onOpenJobs({ filter: stage.key })}>
+                <span>{stage.label}</span>
+                <span className="dashboard-pipeline-count">{summary.pipeline_counts ? summary.pipeline_counts[stage.key] ?? 0 : "—"}</span>
+                <small>View jobs <span aria-hidden="true">→</span></small>
+              </button>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section className="dashboard-work-grid">
+        <article className="panel dashboard-schedule">
+          <div className="dashboard-panel-heading">
+            <h2>Schedule</h2>
+            <button className="nav-item compact" type="button" onClick={() => onOpenCalendar(
+              schedule === "today" ? summary.as_of_date : normalizeJobDate(scheduleJobs[0]?.scheduled_date) ?? toIsoDate(addDays(fromIsoDate(summary.as_of_date), 1)),
+              schedule === "today" ? "day" : "week",
+            )}>Open Calendar</button>
+          </div>
+          <div className="dashboard-controls" role="group" aria-label="Schedule period">
+            <button className="nav-item compact" type="button" aria-pressed={schedule === "today"}
+              onClick={() => setSchedule("today")}>Today ({metrics.today_count})</button>
+            <button className="nav-item compact" type="button" aria-pressed={schedule === "upcoming"}
+              onClick={() => setSchedule("upcoming")}>Next 7 Days ({metrics.upcoming_count})</button>
+          </div>
+          {scheduleJobs.length === 0 ? <p>No jobs scheduled {schedule === "today" ? "today" : "in the next 7 days"}.</p> : (
+            <ul className="job-list dashboard-job-list">
+              {scheduleJobs.map((job) => (
+                <li key={job.job_id}>
+                  <div>
+                    <button className="dashboard-job-link" type="button" onClick={() => onOpenJobs({ jobId: job.job_id })}>{job.project_name}</button>
+                    <p>{jobDate(job.scheduled_date)} · {job.status_display}</p>
+                    <p>Crew: {job.assigned_crew?.join(", ") || "Not assigned"}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          {scheduleCount > scheduleJobs.length && <p>Showing {scheduleJobs.length} of {scheduleCount}. See Calendar for more.</p>}
+        </article>
+
+        <article className="panel dashboard-attention">
+          <div className="dashboard-panel-heading">
+            <h2>Needs Attention <span className="jobs-count">{attentionJobs.length}</span></h2>
+            <button className="nav-item compact" type="button" onClick={() => onOpenJobs({})}>Open Jobs Board</button>
+          </div>
+          {attentionJobs.length === 0 ? <p>You’re caught up. No jobs need attention.</p> : (
+            <ul className="job-list dashboard-job-list">
+              {(showAllAttention ? attentionJobs : attentionJobs.slice(0, 6)).map(({ job, reasons }) => (
+                <li key={job.job_id}>
+                  <div>
+                    <button className="dashboard-job-link" type="button" onClick={() => onOpenJobs({ jobId: job.job_id })}>{job.project_name}</button>
+                    <p>{reasons.map((reason) => reasonLabels[reason]).join(" · ")}</p>
+                    {job.scheduled_date && <small>{jobDate(job.scheduled_date)}</small>}
+                  </div>
+                  <div className="dashboard-controls">
+                    {reasons.includes("missed_start") && <button className="nav-item compact" type="button" onClick={() => onOpenJobs({ jobId: job.job_id, action: "reschedule" })}>Reschedule</button>}
+                    {reasons.includes("no_crew") && <button className="nav-item compact" type="button" onClick={() => onOpenJobs({ jobId: job.job_id, action: "crew" })}>Assign Crew</button>}
+                    {reasons.includes("approval") && <button className="nav-item compact" type="button" onClick={() => onOpenJobs({ jobId: job.job_id })}>Review for Approval</button>}
+                    {reasons.includes("invoice") && <button className="nav-item compact" type="button" onClick={() => onOpenJobs({ jobId: job.job_id })}>Enter Invoice</button>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          {attentionJobs.length > 6 && (
+            <button className="nav-item compact" type="button" aria-expanded={showAllAttention} onClick={() => setShowAllAttention(!showAllAttention)}>
+              {showAllAttention ? "Show Fewer" : `Show All ${attentionJobs.length} Jobs`}
             </button>
-          </article>
-          <article className="action-center-item">
-            <h3>Overdue Jobs</h3>
-            <p className="action-center-count">{summary.overdue_jobs.length}</p>
-            <p className="action-center-note">
-              {topOverdueJob
-                ? `Most urgent: ${topOverdueJob.project_name}`
-                : "No overdue jobs right now."}
-            </p>
-            <button className="nav-item compact" onClick={() => onNavigate("jobs")} type="button">
-              Resolve in Jobs
-            </button>
-          </article>
-          <article className="action-center-item">
-            <h3>Completed Not Invoiced</h3>
-            <p className="action-center-count">{summary.metrics.completed_not_invoiced_jobs}</p>
-            <p className="action-center-note">Completed jobs still waiting for invoice entry.</p>
-            <button className="nav-item compact" onClick={() => onNavigate("jobs")} type="button">
-              Invoice in Jobs
-            </button>
-          </article>
-          <article className="action-center-item">
-            <h3>Crew Assignment Needed</h3>
-            <p className="action-center-count">{crewAttentionCount}</p>
-            <p className="action-center-note">
-              {crewAttentionCount > 0
-                ? "Visible due/overdue jobs without assigned crew."
-                : "All visible due jobs have assigned crew."}
-            </p>
-            <button className="nav-item compact" onClick={() => onNavigate("jobs")} type="button">
-              Assign Crew
-            </button>
-          </article>
-          <article className="action-center-item">
-            <h3>Today&apos;s Schedule</h3>
-            <p className="action-center-count">{summary.todays_jobs.length}</p>
-            <p className="action-center-note">
-              {topTodayJob
-                ? `Next today: ${topTodayJob.project_name}`
-                : "No jobs scheduled for today."}
-            </p>
-            <button className="nav-item compact" onClick={() => onNavigate("calendar")} type="button">
-              Open Calendar
-            </button>
-          </article>
-          <article className="action-center-item">
-            <h3>Upcoming (7 Days)</h3>
-            <p className="action-center-count">{summary.upcoming_jobs.length}</p>
-            <p className="action-center-note">
-              {topUpcomingJob
-                ? `Next up: ${topUpcomingJob.project_name}`
-                : "No upcoming jobs in the next 7 days."}
-            </p>
-            <button className="nav-item compact" onClick={() => onNavigate("calendar")} type="button">
-              Plan Schedule
-            </button>
-          </article>
-        </div>
+          )}
+        </article>
+        <article className="panel dashboard-recent">
+          <div className="dashboard-panel-heading">
+            <h2>Recently Updated Jobs</h2>
+            <small>Pick up where you left off</small>
+          </div>
+          {summary.recent_jobs.length ? (
+            <ul className="job-list dashboard-job-list dashboard-recent-grid">
+              {summary.recent_jobs.map((job) => (
+                <li key={job.job_id}>
+                  <div>
+                    <button className="dashboard-job-link" type="button" onClick={() => onOpenJobs({ jobId: job.job_id })}>{job.project_name}</button>
+                    <p>{job.status_display} · {jobDate(job.scheduled_date)}</p>
+                    <p>Crew: {job.assigned_crew?.join(", ") || "Not assigned"}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>Confirmed bids will appear here as jobs, so you can get back to them without searching the Jobs Board.</p>
+          )}
+        </article>
       </section>
     </>
   );

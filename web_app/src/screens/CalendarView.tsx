@@ -30,13 +30,15 @@ export function CalendarView({
   userId,
   onNavigate,
   onOpenJobFiles,
+  initialSchedule,
 }: {
   userId: number;
   onNavigate: (view: NavKey) => void;
   onOpenJobFiles: (jobId: number) => void;
+  initialSchedule?: { date: string; mode: "day" | "week" };
 }) {
-  const [viewMode, setViewMode] = useState<CalendarViewMode>("month");
-  const [currentDate, setCurrentDate] = useState<Date>(new Date());
+  const [viewMode, setViewMode] = useState<CalendarViewMode>(initialSchedule?.mode ?? "month");
+  const [currentDate, setCurrentDate] = useState<Date>(() => initialSchedule ? fromIsoDate(initialSchedule.date) : new Date());
   const [selectedDate, setSelectedDate] = useState<string>(toIsoDate(new Date()));
   const [statusFilter, setStatusFilter] = useState("");
   const [crewFilter, setCrewFilter] = useState("");

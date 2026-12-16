@@ -6,7 +6,7 @@ import { NavKey } from "./shared/preferences";
 import { AuthNetworkBackground, AuthView } from "./screens/AuthView";
 import { DashboardView } from "./screens/DashboardView";
 import { BiddingView } from "./screens/BiddingView";
-import { JobsView } from "./screens/JobsView";
+import { JobsSelection, JobsView } from "./screens/JobsView";
 import { JobFilesView } from "./screens/JobFilesView";
 import { SettingsView } from "./screens/SettingsView";
 import { CalendarView } from "./screens/CalendarView";
@@ -43,6 +43,13 @@ function App() {
   const [startupState, setStartupState] = useState<"checking" | "ready" | "error">("checking");
   const [startupMessage, setStartupMessage] = useState<string>("Checking backend readiness...");
   const [activeView, setActiveView] = useState<NavKey>("dashboard");
+  const [jobsSelection, setJobsSelection] = useState<JobsSelection>({});
+  const [dashboardCalendar, setDashboardCalendar] = useState<{ date: string; mode: "day" | "week" }>();
+  const navigate = (view: NavKey) => {
+    setJobsSelection({});
+    setDashboardCalendar(undefined);
+    setActiveView(view);
+  };
   const [biddingEntryMode, setBiddingEntryMode] = useState<"resume" | "new">("resume");
   const [jobFilesFocusId, setJobFilesFocusId] = useState<number | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
@@ -286,8 +293,9 @@ function App() {
   return (
     <div className={`app-shell${isSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
       <aside className="sidebar">
+        <AuthNetworkBackground />
         <div className="sidebar-brand-row">
-          <h1>{isSidebarCollapsed ? "BM" : "BidMotive"}</h1>
+          {!isSidebarCollapsed && <h1>BidMotive</h1>}
           <button
             className="sidebar-toggle"
             type="button"
@@ -311,7 +319,7 @@ function App() {
                   openBiddingWorkspace("resume");
                   return;
                 }
-                setActiveView(item.key);
+                navigate(item.key);
               }}
               title={isSidebarCollapsed ? item.label : undefined}
               type="button"
@@ -341,7 +349,14 @@ function App() {
 
         {activeView === "dashboard" ? (
           <DashboardView
-            onNavigate={setActiveView}
+            onOpenJobs={(selection) => {
+              setJobsSelection(selection);
+              setActiveView("jobs");
+            }}
+            onOpenCalendar={(date, mode) => {
+              setDashboardCalendar({ date, mode });
+              setActiveView("calendar");
+            }}
             onCreateBidding={() => openBiddingWorkspace("new")}
             onResumeBidding={() => openBiddingWorkspace("resume")}
             userId={authUser.user_id}
@@ -350,20 +365,21 @@ function App() {
         {activeView === "bidding" ? (
           <BiddingView
             userId={authUser.user_id}
-            onOpenJobs={() => setActiveView("jobs")}
+            onOpenJobs={() => navigate("jobs")}
             restoreDraftOnMount={biddingEntryMode === "resume"}
           />
         ) : null}
-        {activeView === "jobs" ? <JobsView userId={authUser.user_id} onOpenJobFiles={openJobFilesForJob} /> : null}
+        {activeView === "jobs" ? <JobsView userId={authUser.user_id} selection={jobsSelection} onClearSelection={() => setJobsSelection({})} onOpenJobFiles={openJobFilesForJob} /> : null}
         {activeView === "jobfiles" ? <JobFilesView userId={authUser.user_id} initialJobId={jobFilesFocusId} /> : null}
         {activeView === "calendar" ? (
           <CalendarView
             userId={authUser.user_id}
-            onNavigate={setActiveView}
+            onNavigate={navigate}
+            initialSchedule={dashboardCalendar}
             onOpenJobFiles={openJobFilesForJob}
           />
         ) : null}
-        {activeView === "reports" ? <ReportsInsightsView userId={authUser.user_id} onNavigate={setActiveView} /> : null}
+        {activeView === "reports" ? <ReportsInsightsView userId={authUser.user_id} onNavigate={navigate} /> : null}
         {activeView === "settings" ? <SettingsView userId={authUser.user_id} username={authUser.username} /> : null}
       </main>
     </div>

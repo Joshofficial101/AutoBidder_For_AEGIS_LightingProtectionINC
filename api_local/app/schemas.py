@@ -293,6 +293,11 @@ class DashboardJobItem(ApiModel):
 
 
 class DashboardMetrics(ApiModel):
+    jobs_with_recorded_profit: int
+    overdue_count: int
+    today_count: int
+    upcoming_count: int
+    crew_needed_count: int
     current_year: int
     active_jobs: int
     completed_jobs: int
@@ -303,9 +308,17 @@ class DashboardMetrics(ApiModel):
     profit_margin_pct: float
 
 
+class DashboardAttentionItem(ApiModel):
+    job: DashboardJobItem
+    reasons: List[str]
+
+
 class DashboardSummaryResponse(ApiModel):
     user_id: int
     metrics: DashboardMetrics
+    as_of_date: date
+    pipeline_counts: Dict[str, int]
+    attention_jobs: List[DashboardAttentionItem]
     overdue_jobs: List[DashboardJobItem] = Field(default_factory=list)
     todays_jobs: List[DashboardJobItem] = Field(default_factory=list)
     upcoming_jobs: List[DashboardJobItem] = Field(default_factory=list)
@@ -335,6 +348,11 @@ class JobStatusUpdateRequest(ApiModel):
 class JobStatusUpdateResponse(ApiModel):
     user_id: int
     job: DashboardJobItem
+
+
+class JobScheduleUpdateRequest(ApiModel):
+    scheduled_date: Optional[date] = None
+    assigned_crew: Optional[List[str]] = Field(default=None, max_length=50)
 
 
 class JobApproveRequest(ApiModel):

@@ -156,8 +156,11 @@ class Job(BaseModel):
             return []
         import json
         try:
-            return json.loads(self.assigned_crew)
-        except:
+            values = json.loads(self.assigned_crew)
+            if isinstance(values, list):
+                return [value.strip() for value in values if isinstance(value, str) and value.strip()]
+            return []
+        except (ValueError, TypeError):
             return []
     
     @property

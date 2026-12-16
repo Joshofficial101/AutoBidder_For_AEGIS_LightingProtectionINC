@@ -523,7 +523,7 @@ export function ReportsInsightsView({ userId, onNavigate }: { userId: number; on
             </div>
             <div className="reports-mini-kpi">
               <span>Overdue Jobs</span>
-              <strong>{summary.overdue_jobs.length}</strong>
+              <strong>{summary.metrics.overdue_count}</strong>
             </div>
             <div className="reports-mini-kpi">
               <span>Avg Bid</span>

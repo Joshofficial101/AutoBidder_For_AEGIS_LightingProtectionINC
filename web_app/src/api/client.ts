@@ -487,6 +487,13 @@ export function getJobsBoard(): Promise<JobsBoardResponse> {
   return request<JobsBoardResponse>("/api/v1/jobs/board");
 }
 
+export function updateJobSchedule(jobId: number, payload: { scheduled_date?: string; assigned_crew?: string[] }): Promise<JobStatusUpdateResponse> {
+  return request<JobStatusUpdateResponse>(`/api/v1/jobs/${jobId}/schedule`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function updateJobStatus(
   jobId: number,
   payload: JobStatusUpdateRequest,

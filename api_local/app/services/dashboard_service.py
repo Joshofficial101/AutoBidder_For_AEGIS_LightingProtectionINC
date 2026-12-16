@@ -1,11 +1,11 @@
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 from src.database.db_connector import DBConnector
 from src.database.job_repository import JobRepository
 from src.models.job import Job
 
-ACTIVE_STATUSES = {"awaiting_approval", "scheduled", "in_progress", "inspection"}
+ACTIVE_STATUSES = {"scheduled", "in_progress", "inspection"}
 COMPLETED_STATUSES = {"completed", "invoiced"}
 
 
@@ -32,7 +32,8 @@ def _parse_datetime(value: Optional[str]) -> datetime:
         except ValueError:
             continue
     try:
-        return datetime.fromisoformat(value)
+        parsed = datetime.fromisoformat(value)
+        return parsed.astimezone(timezone.utc).replace(tzinfo=None) if parsed.tzinfo else parsed
     except ValueError:
         return datetime.min
 
@@ -53,37 +54,34 @@ def _job_to_item(job: Job) -> Dict[str, Any]:
     }
 
 
-def _job_closed_date(job: Job) -> Optional[date]:
-    """Return the best available date for year-to-date completed metrics."""
-    return (
-        _parse_date(job.invoice_date)
-        or _parse_date(job.completion_date)
-        or _parse_date(job.updated_at)
-        or _parse_date(job.created_at)
-    )
-
-
 def get_dashboard_summary(user_id: int) -> Dict[str, Any]:
     db = DBConnector()
-    repo = JobRepository(db)
+    try:
+        return _summarize_jobs(JobRepository(db), user_id, date.today())
+    finally:
+        db.close()
 
+
+def _summarize_jobs(repo: JobRepository, user_id: int, today: date) -> Dict[str, Any]:
     all_jobs = repo.get_all_jobs(user_id)
-
     status_counts: Dict[str, int] = {}
     for job in all_jobs:
         status_counts[job.status] = status_counts.get(job.status, 0) + 1
 
     active_jobs = [j for j in all_jobs if j.status in ACTIVE_STATUSES]
     completed_jobs = [j for j in all_jobs if j.status in COMPLETED_STATUSES]
-    current_year = date.today().year
+    current_year = today.year
     completed_jobs_current_year = [
-        job for job in completed_jobs if (_job_closed_date(job) or date.min).year == current_year
+        job for job in completed_jobs
+        if date(current_year, 1, 1) <= (_parse_date(job.completion_date) or date.min) <= today
     ]
     completed_job_ids = [int(j.job_id) for j in completed_jobs_current_year if j.job_id]
     financials_by_job_id = repo.get_job_financials_bulk(completed_job_ids)
 
     total_revenue = sum(float(j.bid_amount or 0.0) for j in completed_jobs_current_year)
     total_profit = 0.0
+    jobs_with_recorded_profit = 0
+    recorded_profit_bid_value = 0.0
 
     for job in completed_jobs_current_year:
         if not job.job_id:
@@ -93,24 +91,15 @@ def get_dashboard_summary(user_id: int) -> Dict[str, Any]:
             continue
         if financials.net_profit is not None:
             total_profit += float(financials.net_profit)
+        elif financials.actual_materials_cost is not None and financials.actual_labor_cost is not None:
+            total_profit += float(financials.bid_amount) - financials.calculated_total_costs
+        else:
             continue
+        jobs_with_recorded_profit += 1
+        recorded_profit_bid_value += float(financials.bid_amount)
 
-        costs = [
-            financials.actual_materials_cost,
-            financials.actual_labor_cost,
-            financials.overhead_cost,
-            financials.tools_rental_cost,
-            financials.shipping_cost,
-            financials.tax_amount,
-            financials.commission_amount,
-            financials.other_costs,
-        ]
-        total_costs = sum(float(c) for c in costs if c is not None)
-        total_profit += float(financials.bid_amount) - total_costs
+    profit_margin = (total_profit / recorded_profit_bid_value * 100.0) if recorded_profit_bid_value > 0 else 0.0
 
-    profit_margin = (total_profit / total_revenue * 100.0) if total_revenue > 0 else 0.0
-
-    today = date.today()
     upcoming_cutoff = today + timedelta(days=7)
     overdue_jobs = []
     todays_jobs = []
@@ -118,23 +107,12 @@ def get_dashboard_summary(user_id: int) -> Dict[str, Any]:
 
     for job in active_jobs:
         scheduled_date = _parse_date(job.scheduled_date)
-        completion_date = _parse_date(job.completion_date)
-
-        if scheduled_date == today and job.status in {"scheduled", "in_progress"}:
+        if scheduled_date == today:
             todays_jobs.append(job)
 
-        # Determine overdue against the best available lifecycle date for active jobs.
-        # completion_date is only required when moving to "completed", so relying on it
-        # alone misses most overdue active work.
-        baseline_date: Optional[date]
-        if job.status == "scheduled":
-            baseline_date = scheduled_date
-        elif job.status in {"in_progress", "inspection"}:
-            baseline_date = _parse_date(job.start_date) or scheduled_date
-        else:
-            baseline_date = completion_date or _parse_date(job.start_date) or scheduled_date
-
-        if baseline_date and baseline_date < today and job.status not in COMPLETED_STATUSES:
+        # There is no separate due date. A past start date alone does not
+        # mean a job that is already under way is overdue.
+        if job.status == "scheduled" and scheduled_date and scheduled_date < today:
             overdue_jobs.append(job)
             continue
 
@@ -142,8 +120,27 @@ def get_dashboard_summary(user_id: int) -> Dict[str, Any]:
             upcoming_jobs.append(job)
 
     overdue_jobs.sort(
-        key=lambda j: _parse_date(j.scheduled_date) or _parse_date(j.start_date) or date.min
+        key=lambda j: (_parse_date(j.scheduled_date) or date.min, j.job_id or 0)
     )
+    todays_jobs.sort(key=lambda j: (j.scheduled_date or "", j.job_id or 0))
+    upcoming_jobs.sort(key=lambda j: (_parse_date(j.scheduled_date) or date.max, j.job_id or 0))
+    crew_needed = {j.job_id for j in overdue_jobs + todays_jobs + upcoming_jobs if not j.crew_list}
+    overdue_ids = {job.job_id for job in overdue_jobs}
+    attention = {}
+    for job in overdue_jobs + todays_jobs + upcoming_jobs + all_jobs:
+        if job.job_id in attention:
+            continue
+        reasons = []
+        if job.job_id in overdue_ids:
+            reasons.append("missed_start")
+        if job.job_id in crew_needed:
+            reasons.append("no_crew")
+        if job.status == "awaiting_approval":
+            reasons.append("approval")
+        if job.status == "completed":
+            reasons.append("invoice")
+        if reasons:
+            attention[job.job_id] = {"job": _job_to_item(job), "reasons": reasons}
 
     recent_jobs = sorted(
         all_jobs,
@@ -153,6 +150,9 @@ def get_dashboard_summary(user_id: int) -> Dict[str, Any]:
 
     return {
         "user_id": user_id,
+        "as_of_date": today.isoformat(),
+        "pipeline_counts": status_counts,
+        "attention_jobs": list(attention.values()),
         "metrics": {
             "current_year": current_year,
             "active_jobs": len(active_jobs),
@@ -162,6 +162,11 @@ def get_dashboard_summary(user_id: int) -> Dict[str, Any]:
             "total_revenue": round(total_revenue, 2),
             "total_profit": round(total_profit, 2),
             "profit_margin_pct": round(profit_margin, 2),
+            "jobs_with_recorded_profit": jobs_with_recorded_profit,
+            "overdue_count": len(overdue_jobs),
+            "today_count": len(todays_jobs),
+            "upcoming_count": len(upcoming_jobs),
+            "crew_needed_count": len(crew_needed),
         },
         "overdue_jobs": [_job_to_item(j) for j in overdue_jobs[:5]],
         "todays_jobs": [_job_to_item(j) for j in todays_jobs[:5]],

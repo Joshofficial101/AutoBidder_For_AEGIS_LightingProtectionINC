@@ -7,7 +7,7 @@ import tempfile
 import sqlite3
 import shutil
 import subprocess
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from unittest.mock import patch
 
 
@@ -18,7 +18,7 @@ def verify(folder):
     from app.main import app
     from app.services.auth_service import register_user
     from app.services.bidding_service import confirm_bid_to_job, preview_bid, export_bid_excel
-    from app.services.jobs_service import get_jobs_board
+    from app.services.jobs_service import approve_and_schedule_job, get_jobs_board, update_job_schedule
     from app.services.health_service import build_readiness_report
     from src.database.db_connector import DBConnector
     from src.database.bid_repository import BidRepository
@@ -77,6 +77,19 @@ def verify(folder):
                         os.environ["BIDMOTIVE_TEST_PDF_PREVIEW"]], check=True)
     assert get_jobs_board(users[0])["awaiting_approval"][0]["job_id"] == job["job_id"]
     assert not get_jobs_board(users[1])["awaiting_approval"]
+    approve_and_schedule_job(job_id=job["job_id"], user_id=users[0], scheduled_date="2027-01-06",
+                             assigned_crew=["Original crew"], note="Approved in regression test")
+    try:
+        update_job_schedule(users[1], job["job_id"], date(2027, 1, 8))
+    except ValueError as exc:
+        assert "not found" in str(exc)
+    else:
+        raise AssertionError("A second account must not edit this job")
+    rescheduled = update_job_schedule(users[0], job["job_id"], date(2027, 1, 7))["job"]
+    assert rescheduled["scheduled_date"] == "2027-01-07"
+    assert rescheduled["status"] == "scheduled" and rescheduled["assigned_crew"] == ["Original crew"]
+    assigned = update_job_schedule(users[0], job["job_id"], assigned_crew=["New crew"])["job"]
+    assert assigned["assigned_crew"] == ["New crew"] and assigned["scheduled_date"] == "2027-01-07"
     def rejected(payload, error):
         try:
             confirm_bid_to_job(payload, users[0])

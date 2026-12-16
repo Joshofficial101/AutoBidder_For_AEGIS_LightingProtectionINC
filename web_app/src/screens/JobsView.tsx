@@ -1,15 +1,26 @@
 import { useEffect, useState } from "react";
-import { approveJob, getJobsBoard, updateJobStatus } from "../api/client";
+import { approveJob, getJobsBoard, updateJobSchedule, updateJobStatus } from "../api/client";
 import { DashboardJobItem, JobBoardStatus, JobsBoardResponse } from "../api/types";
-import { money, formatDate } from "../shared/format";
+import { money, formatDate, normalizeJobDate } from "../shared/format";
 import { WorkflowAlertSettings, jobsBoardColumns, readWorkflowAlertSettings, workflowAlertLevelClass, workflowAlertLabel, evaluateWorkflowAlert } from "../shared/preferences";
+
+export type JobsSelection = {
+  filter?: "active" | "completed_ytd" | JobBoardStatus;
+  asOf?: string;
+  jobId?: number;
+  action?: "reschedule" | "crew";
+};
 
 export function JobsView({
   userId,
   onOpenJobFiles,
+  selection,
+  onClearSelection,
 }: {
   userId: number;
   onOpenJobFiles: (jobId: number) => void;
+  selection: JobsSelection;
+  onClearSelection: () => void;
 }) {
   const [board, setBoard] = useState<JobsBoardResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -40,7 +51,7 @@ export function JobsView({
 
   const getWorkflowInput = (job: DashboardJobItem) =>
     workflowInputs[job.job_id] ?? {
-      scheduled_date: "",
+      scheduled_date: normalizeJobDate(job.scheduled_date) ?? "",
       start_date: "",
       completion_date: "",
       invoice_date: "",
@@ -231,6 +242,28 @@ export function JobsView({
     }
   };
 
+  const saveSchedule = async (job: DashboardJobItem, action: "reschedule" | "crew") => {
+    const input = getWorkflowInput(job);
+    const crews = parseCrewCsv(input.assigned_crew);
+    if (action === "reschedule" ? !input.scheduled_date : crews.length === 0) {
+      setError(action === "reschedule" ? "Choose a scheduled date." : "Enter at least one crew member.");
+      return;
+    }
+    setUpdatingJobId(job.job_id);
+    setError(null);
+    try {
+      await updateJobSchedule(job.job_id, action === "reschedule"
+        ? { scheduled_date: input.scheduled_date }
+        : { assigned_crew: crews });
+      clearWorkflowInput(job.job_id);
+      await loadBoard(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update the schedule.");
+    } finally {
+      setUpdatingJobId(null);
+    }
+  };
+
   if (loading) {
     return <section className="panel"><p>Loading jobs board...</p></section>;
   }
@@ -247,6 +280,31 @@ export function JobsView({
     );
   }
 
+  const focused = !!(selection.filter || selection.jobId);
+  const columns = jobsBoardColumns.map((column) => ({
+    ...column,
+    jobs: board[column.key].filter((job) => {
+      if (selection.jobId) return job.job_id === selection.jobId;
+      if (selection.filter === "active") return ["scheduled", "in_progress", "inspection"].includes(column.key);
+      if (selection.filter === "completed_ytd") {
+        const completed = normalizeJobDate(job.completion_date);
+        return !!(selection.asOf && completed && ["completed", "invoiced"].includes(column.key)
+          && completed.slice(0, 4) === selection.asOf.slice(0, 4) && completed <= selection.asOf);
+      }
+      return !selection.filter || selection.filter === column.key;
+    }),
+  })).filter((column) => !focused || column.jobs.length > 0);
+  const filterLabel = selection.jobId ? `Job #${selection.jobId}` : {
+    active: "Active jobs",
+    completed_ytd: "Completed this year",
+    awaiting_approval: "Awaiting approval",
+    scheduled: "Scheduled",
+    in_progress: "In progress",
+    inspection: "Inspection",
+    completed: "Completed, not invoiced",
+    invoiced: "Invoiced",
+  }[selection.filter ?? "active"];
+
   return (
     <section className="panel-stack jobs-board-shell">
       <article className="panel jobs-board-header">
@@ -258,6 +316,7 @@ export function JobsView({
           </p>
         </div>
         <div className="jobs-header-actions">
+          {focused && <button className="nav-item" type="button" onClick={onClearSelection}>Show All Jobs</button>}
           <button
             className="nav-item"
             onClick={() => void loadBoard(true)}
@@ -271,9 +330,11 @@ export function JobsView({
 
       {error ? <article className="panel error-panel"><p>{error}</p></article> : null}
 
-      <section className="jobs-board-grid">
-        {jobsBoardColumns.map((column) => {
-          const jobs = board[column.key];
+      {focused && <p className="jobs-focus-note">Showing: {filterLabel}</p>}
+      {focused && columns.length === 0 && <p className="panel">No matching jobs.</p>}
+      <section className={focused ? "jobs-board-grid jobs-board-filtered" : "jobs-board-grid"}>
+        {columns.map((column) => {
+          const jobs = column.jobs;
           const nextStatus = column.nextStatus;
           return (
             <article key={column.key} className={`panel jobs-column status-${column.key}`}>
@@ -318,6 +379,20 @@ export function JobsView({
                             Invoice: {job.invoice_number} ({formatDate(job.invoice_date)})
                           </p>
                         ) : null}
+                        {selection.jobId === job.job_id && selection.action === "reschedule" && column.key === "scheduled" && (
+                          <form className="jobs-approve-row" onSubmit={(event) => { event.preventDefault(); void saveSchedule(job, "reschedule"); }}>
+                            <label>New scheduled date <input required type="date" className="jobs-date-input"
+                              value={input.scheduled_date} onChange={(e) => setWorkflowInput(job, "scheduled_date", e.target.value)} /></label>
+                            <button className="nav-item compact" disabled={updatingJobId !== null}>Save Scheduled Date</button>
+                          </form>
+                        )}
+                        {selection.jobId === job.job_id && selection.action === "crew" && ["scheduled", "in_progress", "inspection"].includes(column.key) && (
+                          <form className="jobs-approve-row" onSubmit={(event) => { event.preventDefault(); void saveSchedule(job, "crew"); }}>
+                            <label>Crew (comma-separated) <input required className="jobs-date-input"
+                              value={input.assigned_crew} onChange={(e) => setWorkflowInput(job, "assigned_crew", e.target.value)} /></label>
+                            <button className="nav-item compact" disabled={updatingJobId !== null}>Save Crew</button>
+                          </form>
+                        )}
                         <div className="jobs-card-actions">
                           <button
                             className="nav-item compact"

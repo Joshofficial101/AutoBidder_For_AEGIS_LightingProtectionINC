@@ -10,6 +10,7 @@ from app.schemas import (
     JobApproveRequest,
     JobApproveResponse,
     JobStatusUpdateRequest,
+    JobScheduleUpdateRequest,
     JobStatusUpdateResponse,
     JobsBoardResponse,
 )
@@ -23,9 +24,22 @@ from app.services.jobs_service import (
     get_job_assets_index,
     get_jobs_board,
     move_job_to_status,
+    update_job_schedule,
 )
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
+
+
+@router.patch("/{job_id}/schedule", response_model=JobStatusUpdateResponse)
+def edit_schedule(
+    payload: JobScheduleUpdateRequest,
+    job_id: int = Path(..., ge=1),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    try:
+        return update_job_schedule(current_user.user_id, job_id, payload.scheduled_date, payload.assigned_crew)
+    except ValueError as exc:
+        raise ApiException(status_code=400, code="JOB_SCHEDULE_UPDATE_ERROR", message=str(exc)) from exc
 
 
 @router.get("/board", response_model=JobsBoardResponse, responses=COMMON_ERROR_RESPONSES)

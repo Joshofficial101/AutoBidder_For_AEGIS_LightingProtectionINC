@@ -32,7 +32,39 @@ function Wait-Ready([string]$url, [Diagnostics.Process]$process, [string]$log) {
     throw "Timed out waiting for $url. $lastError See $log."
 }
 
+function Open-Chrome {
+    $chrome = @($env:ProgramFiles, [Environment]::GetEnvironmentVariable('ProgramFiles(x86)'), $env:LocalAppData) |
+        Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Google\Chrome\Application\chrome.exe' } |
+        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if ($chrome) { Start-Process -FilePath $chrome -ArgumentList '--new-tab', $webUrl }
+    else { Write-Host "Chrome not found. Enter $webUrl directly in your browser's address bar." }
+}
+
 try {
+    if (!$SmokeTest) {
+        # Reopen a healthy existing session without stopping unrelated processes.
+        $schema = $null
+        try {
+            $schema = Invoke-RestMethod -Uri 'http://127.0.0.1:8765/api/v1/openapi.json' -TimeoutSec 2
+        } catch {}
+        if ($schema -and $schema.paths -and $schema.paths.PSObject.Properties['/api/v1/dashboard/summary'] -and
+            $schema.paths.PSObject.Properties['/api/v1/bids/autosave']) {
+            if (!$schema.components.schemas.DashboardSummaryResponse.properties.PSObject.Properties['pipeline_counts']) {
+                throw 'An older BidMotive API is still running. Press Ctrl+C in the original launcher window, then reopen run_web.cmd.'
+            }
+            $canReuse = $false
+            try {
+                $homePage = Invoke-WebRequest -UseBasicParsing -Uri $webUrl -TimeoutSec 2
+                $ready = Invoke-RestMethod -Uri $apiUrl -TimeoutSec 2
+                $canReuse = $ready.ready -and $homePage.Content -match '<title>BidMotive'
+            } catch {}
+            if ($canReuse) {
+                Write-Host 'BidMotive is already running. Opening Chrome.'
+                Open-Chrome
+                return
+            }
+        }
+    }
     if (!(Test-Path -LiteralPath $python) -or !(Test-Path -LiteralPath $vite)) {
         throw 'Project dependencies are missing. Run setup.cmd first.'
     }
@@ -52,11 +84,7 @@ try {
     if ($SmokeTest) { Write-Host "API and website readiness checks passed."; return }
 
     Write-Host "BidMotive is ready: $webUrl (press Ctrl+C here to stop)"
-    $chrome = @($env:ProgramFiles, [Environment]::GetEnvironmentVariable('ProgramFiles(x86)'), $env:LocalAppData) |
-        Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Google\Chrome\Application\chrome.exe' } |
-        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-    if ($chrome) { Start-Process -FilePath $chrome -ArgumentList '--new-tab', $webUrl }
-    else { Write-Host "Chrome not found. Open $webUrl in your browser." }
+    Open-Chrome
 
     while (!$apiProcess.HasExited -and !$webProcess.HasExited) { Start-Sleep -Milliseconds 500 }
     throw "A BidMotive service stopped. See $apiLog and $webLog."

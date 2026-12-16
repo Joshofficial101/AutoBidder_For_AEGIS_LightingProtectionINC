@@ -207,7 +207,15 @@ export type DashboardJobItem = {
 
 export type DashboardSummaryResponse = {
   user_id: number;
+  as_of_date: string;
+  pipeline_counts?: Partial<Record<JobBoardStatus, number>>;
+  attention_jobs: Array<{ job: DashboardJobItem; reasons: Array<"missed_start" | "no_crew" | "approval" | "invoice"> }>;
   metrics: {
+    jobs_with_recorded_profit: number;
+    overdue_count: number;
+    today_count: number;
+    upcoming_count: number;
+    crew_needed_count: number;
     current_year: number;
     active_jobs: number;
     completed_jobs: number;

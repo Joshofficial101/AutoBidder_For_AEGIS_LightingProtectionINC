@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -77,6 +78,34 @@ def _validate_crew_list(assigned_crew: Optional[List[str]]) -> Optional[List[str
     if not normalized:
         raise ValueError("assigned_crew must include at least one crew member.")
     return normalized
+
+
+def update_job_schedule(user_id: int, job_id: int, scheduled_date=None, assigned_crew=None):
+    if scheduled_date is None and assigned_crew is None:
+        raise ValueError("Provide a scheduled date or crew.")
+    crews = _validate_crew_list(assigned_crew)
+    db = DBConnector()
+    try:
+        with db.transaction() as cursor:
+            row = cursor.execute(
+                "SELECT status FROM Jobs WHERE job_id = ? AND user_id = ?", (job_id, user_id),
+            ).fetchone()
+            if not row:
+                raise ValueError("Job not found.")
+            if row[0] not in {"scheduled", "in_progress", "inspection"}:
+                raise ValueError("This job is no longer active.")
+            if scheduled_date is not None and row[0] != "scheduled":
+                raise ValueError("Only scheduled jobs can be rescheduled.")
+            cursor.execute("""
+                UPDATE Jobs SET scheduled_date = COALESCE(?, scheduled_date),
+                    assigned_crew = COALESCE(?, assigned_crew), updated_at = ?
+                WHERE job_id = ? AND user_id = ?
+            """, (scheduled_date.isoformat() if scheduled_date else None,
+                  json.dumps(crews) if crews else None,
+                  datetime.now().strftime("%Y-%m-%d %H:%M:%S"), job_id, user_id))
+        return {"user_id": user_id, "job": _job_to_item(JobRepository(db).get_job(job_id))}
+    finally:
+        db.close()
 
 
 def _safe_name(value: str) -> str:

@@ -27,6 +27,9 @@ jobs:
       - name: Verify web quoting and account isolation
         run: python tests/verify_web_core.py
 
+      - name: Verify dashboard widgets
+        run: python tests/verify_dashboard.py
+
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
